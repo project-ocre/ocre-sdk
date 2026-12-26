@@ -12,6 +12,3 @@ binaries:
 config:
   environment:
     - INTERVAL=500
-  permissions:
-    - ocre_timers
-    - ocre_gpio

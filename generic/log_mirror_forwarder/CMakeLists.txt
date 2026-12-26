@@ -25,5 +25,4 @@ target_link_options(syslog_webserver.wasm
 
 target_link_libraries(syslog_webserver.wasm
     socket_wasi_ext
-    ocre_api
 )

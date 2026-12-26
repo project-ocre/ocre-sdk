@@ -27,5 +27,4 @@ target_link_options(webserver-complex.wasm
 
 target_link_libraries(webserver-complex.wasm
     socket_wasi_ext
-    ocre_api
 )

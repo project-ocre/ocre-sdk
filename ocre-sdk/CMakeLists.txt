@@ -14,9 +14,10 @@ message(STATUS "Using WAMR ROOT: ${WAMR_ROOT}")
 add_library(socket_wasi_ext STATIC ${WAMR_ROOT}/core/iwasm/libraries/lib-socket/src/wasi/wasi_socket_ext.c)
 target_include_directories(socket_wasi_ext PUBLIC ${WAMR_ROOT}/core/iwasm/libraries/lib-socket/inc)
 
-# Ocre API
+# The functions of ocre_api.h, on top of virtual files
 add_library(ocre_api STATIC ocre_api.c)
 target_include_directories(ocre_api PUBLIC ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(ocre_api PRIVATE ocre_timerfd)
 
 # The functions of sys/timerfd.h
 add_library(ocre_timerfd STATIC timerfd.c)

@@ -12,6 +12,3 @@ binaries:
 config:
   permissions:
     - networking
-    - ocre_sensors
-    - ocre_gpio
-    - ocre_timers

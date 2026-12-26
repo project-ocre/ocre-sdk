@@ -1,5 +1,4 @@
 #include "mongoose.h"
-#include "ocre_api.h"
 
 #define MODBUS_TCP_PORT     "1502"
 #define MODBUS_TCP_ADDRESS  "tcp://0.0.0.0:" MODBUS_TCP_PORT

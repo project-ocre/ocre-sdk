@@ -1,12 +1,14 @@
 # Ocre SDK and Sample Suite
 
-The Ocre SDK provides a modular C-based API for building portable embedded applications that compile to WebAssembly. It includes both headers and source files, enabling flexible integration across platforms. This repository also contains a wide range of generic and board-specific examples that demonstrate real-world use cases.
+The Ocre SDK has libraries and examples for containers of Ocre, which are programs in C that compile to WebAssembly.
+
+A container does not need functions of Ocre. It uses the ones of its C library, and gets timers, pins, messages and connections as [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/README.md). The [libraries](#libraries) are for programs that were written for something else.
 
 All examples are designed to be built using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and executed inside the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), a lightweight WASI-compatible runtime tailored for embedded-style workloads.
 
 ## Repository Structure
 ```
-  ├── ocre-api                  # Core SDK: headers + sources
+  ├── ocre-sdk                  # Libraries: headers + sources
   ├── generic                   # Platform-independent examples
   │   ├── blinky, echo-server, filesystem, etc. 
   │   └── build folders per sample 
@@ -38,8 +40,6 @@ Or add the SDK as a submodule to your own project:
 ```bash
 git submodule add https://github.com/project-ocre/ocre-sdk.git
 ```
-
-Make sure the ocre-api folder is accessible to your build system.
 
 ## Building with wasi-sdk
 All examples are designed to compile to .wasm using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk).
@@ -80,16 +80,9 @@ app build/hello-world.wasm
 - webserver
 - messaging: publisher, subscriber, multipublisher-subscriber
 - modbus-client
-- sensor-rng
 ### Board-Specific Samples
 - arduino_portenta_h7: blinky-h7
-- b_u585i_iot02a: sensor, sensor-IMU, modbus-server, blinky-xmas, blinky-u585, blinky-button
-These demonstrate hardware-specific integrations while still leveraging the common ocre-api.
-## SDK Highlights
-- Header and source-based SDK (ocre-api)
-- Modular CMake-based build system
-- Runtime execution via Ocre Runtime
-- Extensible for new boards and applications
+- b_u585i_iot02a: modbus-server, blinky-xmas, blinky-u585, blinky-button
 
 ## Libraries
 
@@ -111,6 +104,40 @@ ocre run -D /dev/timerfd=timerfd my-image.wasm
 ```
 
 `timerfd_create()`, `timerfd_settime()` and `timerfd_gettime()` work as in Linux. Only `TFD_TIMER_CANCEL_ON_SET` is not supported, and the only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+
+### ocre_api
+
+Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/FromOcreApi.md) has a replacement for each function.
+
+Instead of `-k ocre:api`, give the container the virtual files that it needs. They are always in the same places:
+
+| The program uses | Options |
+|------------------|---------|
+| Timers | `-D /dev/timerfd=timerfd` |
+| Messages | `-D /dev/bus=messages`, and with `,ro` if it only subscribes |
+| Only publishes one topic, such as `test/topic` | `-D /dev/bus/test.topic=messages,topic=test.topic,wo` |
+| A pin that is an output, with its port and number | `-D /dev/gpio/PORT/PIN=gpio,port=LABEL,pin=PIN,out` |
+| A pin that is an input | `-D /dev/gpio/PORT/PIN=gpio,port=LABEL,pin=PIN,pull=up` |
+| Changes of this input | Also `-D /dev/gpio/PORT/PIN.edge=gpio,port=LABEL,pin=PIN,pull=up,edge=both`, after the other one |
+| A pin with a name, such as `led0` | `-D /dev/gpio/led0=gpio,name=led0,out`, and the same for an input |
+
+`LABEL` is the name of the port in the devicetree. `PORT` is the number that the program uses for it. On the B-U585I-IOT02A, 0 is `gpioa`, 1 is `gpiob`, and so on. For example, `blinky-u585` needs:
+
+```sh
+ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out blinky-u585.wasm
+```
+
+If a file is missing, the library writes its path to the standard error.
+
+This is different from before:
+
+- There are no sensors, because there is no driver for them yet. The compiler says so.
+- `1` means high for a pin that is given by `port` and `pin`. With `name`, it means on, as for all the virtual files. For an old program that turns on the LED with `0`, use `port` and `pin` also for `/dev/gpio/led0`.
+- An event of a pin that was configured by its name does not say which one it is.
+- To publish a message is not an error if nobody has subscribed.
+- The names of the topics have other [rules](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/messages.md#options). So the library writes a `/` as `.`, and other characters that are not allowed, such as capital letters, as `_` and two hexadecimal digits. The result has at most 64 characters.
+- The first line of a message is the content type. A program that does not use this library has to do the same. Together, they have at most 1024 bytes.
+- `uname()` is the one of the C library, and knows nothing about the board.
 
 ## Contributing
 Want to add a new board or example? Fork the repo, create your sample under generic/ or board_specific/, and submit a pull request. Contributions are welcome

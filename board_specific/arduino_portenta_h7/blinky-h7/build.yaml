@@ -11,6 +11,3 @@ binaries:
 
 config:
   environment:
-  permissions:
-    - ocre_timers
-    - ocre_gpio

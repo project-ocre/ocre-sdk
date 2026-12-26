@@ -24,5 +24,4 @@ target_link_options(modbus-client.wasm
 
 target_link_libraries(modbus-client.wasm
     socket_wasi_ext
-    ocre_api
 )

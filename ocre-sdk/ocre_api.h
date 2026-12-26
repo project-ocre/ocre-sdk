@@ -13,8 +13,11 @@
 #include <stddef.h>
 
 /**
- * @file ocre_sdk.h
- * @brief OCRE SDK header file for interacting with timers, GPIO, sensors, and messaging.
+ * @file ocre_api.h
+ * @brief Timers, pins and messages, for programs that were written for the capability ocre:api of older versions
+ *
+ * This is a library in the container, on top of virtual files in fixed places. README.md has the options that the
+ * container needs. New programs should use the virtual files themselves.
  */
 
 // Forward declarations for WASM types
@@ -26,10 +29,11 @@ extern "C"
 {
 #endif
 
-// #define OCRE_SDK_LOG 1
-
 // For exported callback functions (optional - only needed for WASM callbacks)
 #define OCRE_EXPORT(name) __attribute__((export_name(name)))
+
+// The compiler stops at the functions for sensors, instead of building an image that does not work
+#define OCRE_NO_SENSORS __attribute__((unavailable("Ocre does not have sensors anymore")))
 
 // OCRE SDK Version Information
 #define OCRE_SDK_VERSION_MAJOR 1
@@ -382,14 +386,14 @@ extern "C"
      * @param topic The name of the topic on which to publish the message
      * @param content_type The content type of the message; it is recommended to use a MIME type
      * @param payload A buffer containing the message contents
-     * @param payload_len The length of the payload buffer
-     * @return OCRE_SUCCESS on success, negative error code on failure
+     * @param payload_len The length of the payload buffer. Together with the content type, at most 1023 bytes
+     * @return OCRE_SUCCESS on success, also if nobody has subscribed, negative error code on failure
      */
     int ocre_publish_message(const char *topic, const char *content_type, const void *payload, uint32_t payload_len);
 
     /**
      * @brief Subscribe to messages on the specified topic
-     * @param topic The name of the topic on which to subscribe
+     * @param topic The name of the topic on which to subscribe, or how the names of several topics begin
      * @return OCRE_SUCCESS on success, negative error code on failure
      */
     int ocre_subscribe_message(const char *topic);
@@ -439,34 +443,34 @@ extern "C"
      * @brief Initialize the sensor system
      * @return OCRE_SUCCESS on success, negative error code on failure
      */
-    int ocre_sensors_init(void);
+    int ocre_sensors_init(void) OCRE_NO_SENSORS;
 
     /**
      * @brief Discover available sensors
      * @return Number of discovered sensors, negative error code on failure
      */
-    int ocre_sensors_discover(void);
+    int ocre_sensors_discover(void) OCRE_NO_SENSORS;
 
     /**
      * @brief Open a sensor for use
      * @param handle Handle of the sensor to open
      * @return OCRE_SUCCESS on success, negative error code on failure
      */
-    int ocre_sensors_open(ocre_sensor_handle_t handle);
+    int ocre_sensors_open(ocre_sensor_handle_t handle) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the handle of a sensor
      * @param sensor_id ID of the sensor
      * @return Sensor handle on success, negative error code on failure
      */
-    int ocre_sensors_get_handle(int sensor_id);
+    int ocre_sensors_get_handle(int sensor_id) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the number of channels available in a sensor
      * @param sensor_id ID of the sensor
      * @return Number of channels on success, negative error code on failure
      */
-    int ocre_sensors_get_channel_count(int sensor_id);
+    int ocre_sensors_get_channel_count(int sensor_id) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the type of a specific sensor channel
@@ -474,7 +478,7 @@ extern "C"
      * @param channel_index Index of the channel
      * @return Channel type on success, negative error code on failure
      */
-    int ocre_sensors_get_channel_type(int sensor_id, int channel_index);
+    int ocre_sensors_get_channel_type(int sensor_id, int channel_index) OCRE_NO_SENSORS;
 
     /**
      * @brief Read data from a sensor channel
@@ -482,28 +486,28 @@ extern "C"
      * @param channel_type Type of the channel to read
      * @return Sensor value as double, negative error code on failure
      */
-    double ocre_sensors_read(int sensor_id, int channel_type);
+    double ocre_sensors_read(int sensor_id, int channel_type) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the handle of a sensor by name
      * @param sensor_name Name of the sensor
      * @return OCRE_SUCCESS on success, negative error code on failure
      */
-    int ocre_sensors_get_handle_by_name(const char *sensor_name);   //, ocre_sensor_handle_t handle);
+    int ocre_sensors_get_handle_by_name(const char *sensor_name) OCRE_NO_SENSORS;
 
     /**
      * @brief Open a sensor by name
      * @param sensor_name Name of the sensor
      * @return OCRE_SUCCESS on success, negative error code on failure
      */
-    int ocre_sensors_open_by_name(const char *sensor_name);
+    int ocre_sensors_open_by_name(const char *sensor_name) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the channel count of a sensor referenced by name
      * @param sensor_name Name of the sensor
      * @return Channel count on success, negative error code on failure
      */
-    int ocre_sensors_get_channel_count_by_name(const char *sensor_name);
+    int ocre_sensors_get_channel_count_by_name(const char *sensor_name) OCRE_NO_SENSORS;
 
     /**
      * @brief Get the channel type of a specified channel of a sensor referenced by name
@@ -511,7 +515,7 @@ extern "C"
      * @param channel_index Index of channel to query
      * @return Channel type on success, negative error code on failure
      */
-    int ocre_sensors_get_channel_type_by_name(const char *sensor_name, int channel_index);
+    int ocre_sensors_get_channel_type_by_name(const char *sensor_name, int channel_index) OCRE_NO_SENSORS;
 
     /**
      * @brief Read data from a channel from a sensor referenced by name
@@ -519,7 +523,7 @@ extern "C"
      * @param channel_type Type of the channel to read
      * @return Sensor value as double, negative error code on failure
      */
-    double ocre_sensors_read_by_name(const char *sensor_name, int channel_type);
+    double ocre_sensors_read_by_name(const char *sensor_name, int channel_type) OCRE_NO_SENSORS;
 
     /**
      * @brief Register a dispatcher for a resource type

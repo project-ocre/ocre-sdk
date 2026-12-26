@@ -41,12 +41,6 @@ void blink_led(void) {
     printf("%s\n", led_state ? "+" : ".");
 }
 
-// Timer callback function exposed to Zephyr
-__attribute__((export_name("timer_callback"))) 
-void exported_timer_callback(int timer_id) {
-    blink_led();
-}
-
 int main(void) {
     int ret;
 
@@ -77,6 +71,12 @@ int main(void) {
         return ret;
     }
 
+    ret = ocre_register_timer_callback(TIMER_ID, blink_led);
+    if (ret != 0) {
+        printf("Failed to register timer callback: %d\n", ret);
+        return ret;
+    }
+
     // Create and start the periodic timer using the ocre timer API
     ret = ocre_timer_create(TIMER_ID);
     if (ret != 0) {
@@ -90,9 +90,9 @@ int main(void) {
         return ret;
     }
     
-    // Keep the application running and prevent busy waiting
+    // Wait for the timer, and call the function above
     while (1) {
-        ocre_sleep(100);
+        ocre_process_events();
     }
 
     return 0;
