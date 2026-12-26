@@ -1,0 +1,54 @@
+/*
+ * @copyright Copyright © contributors to Project Ocre,
+ * which has been established as Project Ocre a Series of LF Projects, LLC
+
+ * SPDX-License-Identifier: Apache-2.0
+
+ */
+
+/*
+ * Blinks a LED. The container does not know which one it is, or how fast: the command that creates it decides this.
+ *
+ * /dev/led   0 or 1
+ * /dev/tick  A line each time that the LED has to change
+ */
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(void)
+{
+    int led = open("/dev/led", O_WRONLY);
+    if (led < 0)
+    {
+        perror("/dev/led");
+        return 1;
+    }
+
+    FILE *tick = fopen("/dev/tick", "r");
+    if (!tick)
+    {
+        perror("/dev/tick");
+        return 1;
+    }
+
+    char line[32];
+
+    for (int count = 0; fgets(line, sizeof(line), tick); count++)
+    {
+        const char *level = count % 2 ? "0" : "1";
+
+        /* Always at the beginning, so that it also works with a usual file */
+        if (pwrite(led, level, 1, 0) != 1)
+        {
+            perror("/dev/led");
+            return 1;
+        }
+
+        printf("LED: %s\n", level);
+        fflush(stdout);
+    }
+
+    return 0;
+}

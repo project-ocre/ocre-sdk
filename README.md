@@ -81,11 +81,14 @@ All compiled .wasm samples are compatible with the [Ocre Runtime](https://github
 
 Example:
 ```bash
-app build/hello-world.wasm
+ocre run hello-world.wasm
 ```
+
+The image has to be in the directory `images` of the [working directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/StateInformation.md) of Ocre.
 
 ## Example Categories
 ### Generic Samples
+- [virtual-files](generic/virtual-files/README.md): blink, button, temperature-sensor, temperature-display. Start here: they show how a container uses timers, pins and messages with only its C library
 - blinky
 - hello-world
 - echo-server
