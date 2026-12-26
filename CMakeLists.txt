@@ -1,11 +1,12 @@
 cmake_minimum_required (VERSION 3.20.0)
 
-project(ocre-sdk)
+project(ocre-sdk LANGUAGES NONE)
 
 set(CMAKE_VERBOSE_MAKEFILE TRUE)
 
 include(ExternalProject)
 include(${CMAKE_CURRENT_LIST_DIR}/network.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/wasi_sdk.cmake)
 
 make_directory(${CMAKE_CURRENT_BINARY_DIR}/dist)
 
@@ -22,6 +23,7 @@ function(ocre_sample directory)
     ExternalProject_Add(${name}
         SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/${directory}
         CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
+            "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
         INSTALL_COMMAND cp ${image}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
     )
 endfunction()

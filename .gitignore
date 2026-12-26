@@ -3,6 +3,9 @@
 
 sysroot/
 
+# The downloaded WASI SDK
+.wasi-sdk/
+
 # VSCode
 .vscode/*
 *.code-workspace

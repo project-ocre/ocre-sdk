@@ -43,11 +43,11 @@ git submodule add https://github.com/project-ocre/ocre-sdk.git
 ## Building with wasi-sdk
 All examples are designed to compile to .wasm using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk).
 
-> **Note:** By default, we expect the WASI SDK toolchain file to be located at:
->
-> `/opt/wasi-sdk/share/cmake/wasi-sdk.cmake`
->
-> This is typically set in each sample's `CMakeLists.txt`. You can modify this path as needed for your environment.
+CMake looks for it in this order:
+
+1. `WASI_SDK_PATH`, given with `cmake -DWASI_SDK_PATH=/path/to/wasi-sdk ..` or as an environment variable
+2. `/opt/wasi-sdk`, where the [devcontainers](https://github.com/project-ocre/ocre-runtime/blob/main/docs/Devcontainers.md) of Ocre have it
+3. Otherwise, it downloads version 29, about 120 MB, to the directory `.wasi-sdk` of this repository, and checks it. This only happens once, on Linux and macOS, with an x86 or Arm processor of 64 bits.
 
 ### Build Instructions
 Each sample can be built independently. Here's a generic flow
