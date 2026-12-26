@@ -33,11 +33,24 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: true
 
-      - name: Configure
+      # A clone of only this repository
+      - name: Build without the network
         run: |
-          mkdir build && cd build
-          cmake ..
-          make
+          cmake -B build
+          make -C build
+          test -e build/dist/hello-world.wasm
+          test ! -e build/dist/webserver.wasm
+
+      - name: Checkout ocre-runtime
+        uses: actions/checkout@v4
+        with:
+          repository: project-ocre/ocre-runtime
+          path: ocre-runtime
+
+      - name: Build with the network
+        run: |
+          git -C ocre-runtime submodule update --init --depth 1 wasm-micro-runtime
+          cmake -B build-network "-DWAMR_ROOT=$PWD/ocre-runtime/wasm-micro-runtime"
+          make -C build-network
+          test -e build-network/dist/webserver.wasm

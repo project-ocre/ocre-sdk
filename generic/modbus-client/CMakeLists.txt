@@ -6,6 +6,8 @@ add_subdirectory(../../ocre-sdk ocre-sdk)
 
 project(modbus-client)
 
+ocre_need_network()
+
 set(CMAKE_BUILD_TYPE Release)
 
 add_executable(modbus-client.wasm main.c mongoose.c)

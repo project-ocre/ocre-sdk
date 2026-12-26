@@ -17,7 +17,6 @@ All examples are designed to be built using [wasi-sdk](https://github.com/WebAss
   │   └── b_u585i_iot02a
   ├── testing                   # Testing and potentially faulty images.
   │   └── return0, return1, pthread, etc. 
-  ├── wasm-micro-runtime        # External module
 ```
 
 Each sample includes:
@@ -32,7 +31,7 @@ Each sample includes:
 To get started with the full example suite:
 
 ```bash
-git clone --recursive https://github.com/project-ocre/ocre-sdk.git
+git clone https://github.com/project-ocre/ocre-sdk.git
 ```
 
 Or add the SDK as a submodule to your own project:
@@ -60,6 +59,20 @@ cmake ..
 cmake --build .
 ```
 This will generate a .wasm binary in the build/ directory.
+
+To build all of them, do the same in the root of the repository. The images are then in `build/dist`.
+
+### Samples with a network
+
+`echo-server`, `log_mirror_forwarder`, `modbus-client`, `modbus-server`, `webserver` and `webserver-complex` need two files with the functions for the network, such as `socket()`. They belong to the runtime engine of Ocre, and must be from the same version. So they are not in this repository.
+
+The archive of a release has them in `ocre-sdk/lib-socket`. In a clone of the repository, give the absolute path of the runtime engine, which is a submodule of [ocre-runtime](https://github.com/project-ocre/ocre-runtime):
+
+```bash
+cmake -DWAMR_ROOT=/path/to/ocre-runtime/wasm-micro-runtime ..
+```
+
+`WAMR_ROOT` can also be an environment variable. Without these files, everything else is built, and CMake says why these samples are not.
 
 Repeat the same process for any other sample—whether under generic/ or board_specific/
 

@@ -6,6 +6,8 @@ add_subdirectory(../../ocre-sdk ocre-sdk)
 
 project(webserver-complex)
 
+ocre_need_network()
+
 set(CMAKE_BUILD_TYPE Release)
 
 add_executable(webserver-complex.wasm

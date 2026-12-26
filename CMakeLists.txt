@@ -5,163 +5,64 @@ project(ocre-sdk)
 set(CMAKE_VERBOSE_MAKEFILE TRUE)
 
 include(ExternalProject)
+include(${CMAKE_CURRENT_LIST_DIR}/network.cmake)
 
 make_directory(${CMAKE_CURRENT_BINARY_DIR}/dist)
 
-ExternalProject_Add(big-sample
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/big-sample
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp big-sample.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+# Each sample is a project of its own, because it is built for WebAssembly. The target has the name of the directory,
+# and so has the image, unless there is a second argument.
+function(ocre_sample directory)
+    cmake_path(GET directory FILENAME name)
+    set(image ${name})
 
-ExternalProject_Add(blinky
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/blinky
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp blinky.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+    if(ARGN)
+        set(image ${ARGN})
+    endif()
 
-ExternalProject_Add(blinky-board-generic
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/blinky-board-generic
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp blinky-board-generic.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+    ExternalProject_Add(${name}
+        SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/${directory}
+        CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
+        INSTALL_COMMAND cp ${image}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
+    )
+endfunction()
 
-ExternalProject_Add(echo-server
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/echo-server
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp echo-server.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+ocre_sample(generic/big-sample)
+ocre_sample(generic/blinky)
+ocre_sample(generic/blinky-board-generic)
+ocre_sample(generic/filesystem)
+ocre_sample(generic/filesystem-full)
+ocre_sample(generic/hello-world)
+ocre_sample(generic/messaging/publisher)
+ocre_sample(generic/messaging/subscriber)
+ocre_sample(generic/messaging/multipublisher-subscriber/publisher_inside)
+ocre_sample(generic/messaging/multipublisher-subscriber/publisher_outside)
+ocre_sample(generic/messaging/multipublisher-subscriber/subscriber_temp)
+ocre_sample(generic/shared-filesystem/shared-filesystem-reader)
+ocre_sample(generic/shared-filesystem/shared-filesystem-writer)
 
-ExternalProject_Add(filesystem
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/filesystem
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp filesystem.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+ocre_sample(board_specific/arduino_portenta_h7/blinky-h7)
+ocre_sample(board_specific/b_u585i_iot02a/blinky-button)
+ocre_sample(board_specific/b_u585i_iot02a/blinky-u585)
+ocre_sample(board_specific/b_u585i_iot02a/blinky-xmas)
 
-ExternalProject_Add(filesystem-full
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/filesystem-full
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp filesystem-full.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+if(OCRE_NO_NETWORK)
+    message(NOTICE "The samples with a network are not built: echo-server, log_mirror_forwarder, modbus-client, modbus-server, webserver and webserver-complex. ${OCRE_NO_NETWORK}")
+else()
+    ocre_sample(generic/echo-server)
+    ocre_sample(generic/log_mirror_forwarder syslog_webserver)
+    ocre_sample(generic/modbus-client)
+    ocre_sample(generic/webserver)
+    ocre_sample(generic/webserver-complex)
+    ocre_sample(board_specific/b_u585i_iot02a/modbus-server)
+endif()
 
-ExternalProject_Add(hello-world
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/hello-world
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp hello-world.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+# test images
 
-ExternalProject_Add(log_mirror_forwarder
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/log_mirror_forwarder
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp syslog_webserver.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(publisher
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/messaging/publisher
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp publisher.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(subscriber
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/messaging/subscriber
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp subscriber.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(publisher_inside
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/messaging/multipublisher-subscriber/publisher_inside
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp publisher_inside.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(publisher_outside
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/messaging/multipublisher-subscriber/publisher_outside
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp publisher_outside.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(subscriber_temp
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/messaging/multipublisher-subscriber/subscriber_temp
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp subscriber_temp.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(modbus-client
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/modbus-client
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp modbus-client.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(shared-filesystem-reader
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/shared-filesystem/shared-filesystem-reader
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp shared-filesystem-reader.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(shared-filesystem-writer
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/shared-filesystem/shared-filesystem-writer
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp shared-filesystem-writer.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(webserver
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/webserver
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp webserver.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(webserver-complex
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/generic/webserver-complex
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp webserver-complex.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-# Testing
-
-ExternalProject_Add(print_args
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/print_args
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp print_args.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(pthread
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/pthread
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp pthread.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(return0
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/return0
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp return0.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(return1
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/return1
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp return1.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(sleep5_return0
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/sleep5_return0
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp sleep5_return0.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(cat
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/cat
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp cat.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(timerfd
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/timerfd
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp timerfd.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
-
-ExternalProject_Add(ocre_api
-  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/testing/ocre_api
-  CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-  INSTALL_COMMAND cp ocre_api.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
-)
+ocre_sample(testing/cat)
+ocre_sample(testing/ocre_api)
+ocre_sample(testing/print_args)
+ocre_sample(testing/pthread)
+ocre_sample(testing/return0)
+ocre_sample(testing/return1)
+ocre_sample(testing/sleep5_return0)
+ocre_sample(testing/timerfd)

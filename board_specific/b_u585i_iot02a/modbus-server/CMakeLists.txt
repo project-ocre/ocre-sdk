@@ -8,6 +8,8 @@ add_executable(modbus-server.wasm main.c mongoose.c)
 
 add_subdirectory(../../../ocre-sdk ocre-sdk)
 
+ocre_need_network()
+
 target_link_libraries(modbus-server.wasm
     PUBLIC
     ocre_api
