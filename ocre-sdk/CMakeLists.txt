@@ -17,3 +17,7 @@ target_include_directories(socket_wasi_ext PUBLIC ${WAMR_ROOT}/core/iwasm/librar
 # Ocre API
 add_library(ocre_api STATIC ocre_api.c)
 target_include_directories(ocre_api PUBLIC ${CMAKE_CURRENT_LIST_DIR})
+
+# The functions of sys/timerfd.h
+add_library(ocre_timerfd STATIC timerfd.c)
+target_include_directories(ocre_timerfd PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)

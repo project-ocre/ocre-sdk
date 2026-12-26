@@ -91,5 +91,26 @@ These demonstrate hardware-specific integrations while still leveraging the comm
 - Runtime execution via Ocre Runtime
 - Extensible for new boards and applications
 
+## Libraries
+
+### timerfd
+
+WASI does not have the `timerfd` of Linux. The library `ocre_timerfd` adds it, with the header `sys/timerfd.h`, so programs that use it do not have to change:
+
+```cmake
+target_link_libraries(my-image.wasm
+    PRIVATE
+    ocre_timerfd
+)
+```
+
+It uses the [driver `timerfd`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/timerfd.md) of Ocre. Without this virtual file, `timerfd_create()` fails with `ENODEV`:
+
+```sh
+ocre run -D /dev/timerfd=timerfd my-image.wasm
+```
+
+`timerfd_create()`, `timerfd_settime()` and `timerfd_gettime()` work as in Linux. Only `TFD_TIMER_CANCEL_ON_SET` is not supported, and the only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+
 ## Contributing
 Want to add a new board or example? Fork the repo, create your sample under generic/ or board_specific/, and submit a pull request. Contributions are welcome
