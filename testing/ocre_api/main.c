@@ -7,11 +7,12 @@
  */
 
 /*
- * Test of the library ocre_api. It does not need a board: two files replace the pins, and a topic replaces the changes
- * of the button. LED and BUTTON are files of the host, and BUTTON contains "1":
+ * Test of the library ocre_api. It does not need a board: instead of the driver gpio, there is something else behind each
+ * file of the two pins. LED and BUTTON are files of the host, and BUTTON contains "1". A topic has the changes of the
+ * button:
  *
- * -D /dev/timerfd=timerfd -D /dev/bus=messages -D /dev/gpio/led0=bind,src=LED -D /dev/gpio/2/13=bind,src=BUTTON,ro
- * -D /dev/gpio/2/13.edge=messages,topic=button,ro
+ * -D /dev/timerfd=timerfd -D /dev/bus=messages -D /dev/gpio/led0/value=bind,src=LED
+ * -D /dev/gpio/2/13/value=bind,src=BUTTON,ro -D /dev/gpio/2/13/edge=messages,topic=button,ro
  *
  * The exit code is 0 if everything works.
  */

@@ -9,8 +9,8 @@
 /*
  * Blinks a LED. The container does not know which one it is, or how fast: the command that creates it decides this.
  *
- * /dev/led   0 or 1
- * /dev/tick  A line each time that the LED has to change
+ * /dev/led/value  0 or 1
+ * /dev/tick       A line each time that the LED has to change
  */
 
 #include <fcntl.h>
@@ -19,10 +19,10 @@
 
 int main(void)
 {
-    int led = open("/dev/led", O_WRONLY);
+    int led = open("/dev/led/value", O_WRONLY);
     if (led < 0)
     {
-        perror("/dev/led");
+        perror("/dev/led/value");
         return 1;
     }
 
@@ -42,7 +42,7 @@ int main(void)
         /* Always at the beginning, so that it also works with a usual file */
         if (pwrite(led, level, 1, 0) != 1)
         {
-            perror("/dev/led");
+            perror("/dev/led/value");
             return 1;
         }
 

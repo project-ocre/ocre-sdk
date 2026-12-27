@@ -4,22 +4,22 @@ These programs only use the C library. What they need are [virtual files](https:
 
 ## blink
 
-On a board, with the name that it has for its first LED, twice each second:
+On a board, with the name that it has for its first LED, twice each second. The pin is a directory, and the program writes to `/dev/led/value`:
 
 ```sh
 ocre run -D /dev/led=gpio,name=led0,out -D /dev/tick=timer,every=500 blink.wasm
 ```
 
-On Linux, the LED can be one of the system, for example with `src=/sys/class/leds/NAME/brightness`, or a usual file:
+On Linux, only this file is needed. It can be a LED of the system, for example with `src=/sys/class/leds/NAME/brightness`, or a usual file:
 
 ```sh
 echo 0 > /tmp/led
-ocre run -D /dev/led=bind,src=/tmp/led -D /dev/tick=timer,every=500 blink.wasm
+ocre run -D /dev/led/value=bind,src=/tmp/led -D /dev/tick=timer,every=500 blink.wasm
 ```
 
 ## button
 
-Only on a board:
+Only on a board. The program waits for the changes of `/dev/button/edge`:
 
 ```sh
 ocre run -D /dev/button=gpio,name=sw0,edge=rising button.wasm

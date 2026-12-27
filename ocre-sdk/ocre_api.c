@@ -11,8 +11,7 @@
  *
  * /dev/timerfd        Timers
  * /dev/bus            Messages
- * /dev/gpio/NAME      A pin. For the functions without a name, it is PORT/PIN
- * /dev/gpio/NAME.edge The same pin, to wait for its changes
+ * /dev/gpio/NAME      A pin, which is a directory. For the functions without a name, NAME is PORT/PIN
  *
  * README.md has the options for them.
  */
@@ -31,6 +30,8 @@
 
 #define BUS "/dev/bus/"
 #define GPIO "/dev/gpio/"
+#define VALUE "/value"
+#define EDGE "/edge"
 #define MAX_PIN_NAME 32
 
 /* Limits of the driver messages: a topic, and what a read of all of them returns */
@@ -302,14 +303,14 @@ static int configure_pin(const char *name, int port, int number, int direction)
 {
     const bool output = direction == OCRE_GPIO_DIR_OUTPUT;
     struct pin *pin = find_pin(name);
-    char path[sizeof(GPIO) + MAX_PIN_NAME];
+    char path[sizeof(GPIO) + MAX_PIN_NAME + sizeof(VALUE)];
 
     if (!name || !*name || strlen(name) >= MAX_PIN_NAME || (!output && direction != OCRE_GPIO_DIR_INPUT))
     {
         return OCRE_ERROR_INVALID;
     }
 
-    snprintf(path, sizeof(path), GPIO "%s", name);
+    snprintf(path, sizeof(path), GPIO "%s" VALUE, name);
 
     int fd = open_file(path, output ? O_RDWR : O_RDONLY);
     if (fd < 0)
@@ -372,7 +373,7 @@ static int toggle_pin(const struct pin *pin)
 
 static int register_pin(struct pin *pin)
 {
-    char path[sizeof(GPIO) + MAX_PIN_NAME + sizeof(".edge")];
+    char path[sizeof(GPIO) + MAX_PIN_NAME + sizeof(EDGE)];
 
     if (!pin || pin->output)
     {
@@ -381,7 +382,7 @@ static int register_pin(struct pin *pin)
 
     if (pin->edge_fd < 0)
     {
-        snprintf(path, sizeof(path), GPIO "%s.edge", pin->name);
+        snprintf(path, sizeof(path), GPIO "%s" EDGE, pin->name);
         pin->edge_fd = open_file(path, O_RDONLY | O_NONBLOCK);
     }
 

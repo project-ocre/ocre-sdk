@@ -134,14 +134,22 @@ Instead of `-k ocre:api`, give the container the virtual files that it needs. Th
 | Only publishes one topic, such as `test/topic` | `-D /dev/bus/test.topic=messages,topic=test.topic,wo` |
 | A pin that is an output, with its port and number | `-D /dev/gpio/PORT/PIN=gpio,port=LABEL,pin=PIN,out` |
 | A pin that is an input | `-D /dev/gpio/PORT/PIN=gpio,port=LABEL,pin=PIN,pull=up` |
-| Changes of this input | Also `-D /dev/gpio/PORT/PIN.edge=gpio,port=LABEL,pin=PIN,pull=up,edge=both`, after the other one |
-| A pin with a name, such as `led0` | `-D /dev/gpio/led0=gpio,name=led0,out`, and the same for an input |
+| Changes of this input | The same, with `,edge=both` at the end |
+| A pin with a name, such as `led0` | `-D /dev/gpio/led0=gpio,name=led0,out`, or `-D /dev/gpio/sw0=gpio,name=sw0,edge=both` for an input |
 
 `LABEL` is the name of the port in the devicetree. `PORT` is the number that the program uses for it. On the B-U585I-IOT02A, 0 is `gpioa`, 1 is `gpiob`, and so on. For example, `blinky-u585` needs:
 
 ```sh
 ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out blinky-u585.wasm
 ```
+
+And `blinky-button`, which also waits for the button:
+
+```sh
+ocre run -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both blinky-button.wasm
+```
+
+This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/gpio.md) with the files `value` and `edge`.
 
 If a file is missing, the library writes its path to the standard error.
 

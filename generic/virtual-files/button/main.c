@@ -9,7 +9,7 @@
 /*
  * Counts how many times a button was pressed. There are no callbacks: the program waits until something happens.
  *
- * /dev/button  Each read waits for the next time, and returns 1, or 0 if the button is not pressed anymore
+ * /dev/button/edge  Each read waits for the next time, and returns 1, or 0 if the button is not pressed anymore
  */
 
 #include <fcntl.h>
@@ -18,10 +18,10 @@
 
 int main(void)
 {
-    int button = open("/dev/button", O_RDONLY);
+    int button = open("/dev/button/edge", O_RDONLY);
     if (button < 0)
     {
-        perror("/dev/button");
+        perror("/dev/button/edge");
         return 1;
     }
 
@@ -39,7 +39,7 @@ int main(void)
         fcntl(button, F_SETFL, 0);
     }
 
-    perror("/dev/button");
+    perror("/dev/button/edge");
 
     return 1;
 }
