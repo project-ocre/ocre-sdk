@@ -12,9 +12,6 @@ All examples are designed to be built using [wasi-sdk](https://github.com/WebAss
   ├── generic                   # Platform-independent examples
   │   ├── blinky, echo-server, filesystem, etc. 
   │   └── build folders per sample 
-  ├── board_specific            # Hardware-targeted examples 
-  │   ├── arduino_portenta_h7 
-  │   └── b_u585i_iot02a
   ├── testing                   # Testing and potentially faulty images.
   │   └── return0, return1, pthread, etc. 
 ```
@@ -64,7 +61,7 @@ To build all of them, do the same in the root of the repository. The images are 
 
 ### Samples with a network
 
-`echo-server`, `log_mirror_forwarder`, `modbus-client`, `modbus-server`, `webserver` and `webserver-complex` need two files with the functions for the network, such as `socket()`. They belong to the runtime engine of Ocre, and must be from the same version. So they are not in this repository.
+`echo-server`, `log_mirror_forwarder`, `modbus-client`, `webserver` and `webserver-complex` need two files with the functions for the network, such as `socket()`. They belong to the runtime engine of Ocre, and must be from the same version. So they are not in this repository.
 
 The archive of a release has them in `ocre-sdk/lib-socket`. In a clone of the repository, give the absolute path of the runtime engine, which is a submodule of [ocre-runtime](https://github.com/project-ocre/ocre-runtime):
 
@@ -73,8 +70,6 @@ cmake -DWAMR_ROOT=/path/to/ocre-runtime/wasm-micro-runtime ..
 ```
 
 `WAMR_ROOT` can also be an environment variable. Without these files, everything else is built, and CMake says why these samples are not.
-
-Repeat the same process for any other sample—whether under generic/ or board_specific/
 
 ## Running with Ocre Runtime
 All compiled .wasm samples are compatible with the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), which provides a lightweight execution environment for WASI modules.
@@ -96,9 +91,8 @@ The image has to be in the directory `images` of the [working directory](https:/
 - webserver
 - messaging: publisher, subscriber, multipublisher-subscriber
 - modbus-client
-### Board-Specific Samples
-- arduino_portenta_h7: blinky-h7
-- b_u585i_iot02a: modbus-server, blinky-xmas, blinky-u585, blinky-button
+
+There are no samples for a single board. The command that creates the container says which pin it gets, so the same image works on every board.
 
 ## Libraries
 
@@ -187,16 +181,16 @@ Instead of `-k ocre:api`, give the container the virtual files that it needs. Th
 | Changes of this input | The same, with `,edge=both` at the end |
 | A pin with a name, such as `led0` | `-D /dev/gpio/led0=gpio,name=led0,out`, or `-D /dev/gpio/sw0=gpio,name=sw0,edge=both` for an input |
 
-`LABEL` is the name of the port in the devicetree. `PORT` is the number that the program uses for it. On the B-U585I-IOT02A, 0 is `gpioa`, 1 is `gpiob`, and so on. For example, `blinky-u585` needs:
+`LABEL` is the name of the port in the devicetree. `PORT` is the number that the program uses for it. On the B-U585I-IOT02A, 0 is `gpioa`, 1 is `gpiob`, and so on. For example, a program that blinks the LED of this board, with the port 7 and the pin 7, needs:
 
 ```sh
-ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out blinky-u585.wasm
+ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out my-image.wasm
 ```
 
-And `blinky-button`, which also waits for the button:
+And if it also waits for the button, with the port 2 and the pin 13:
 
 ```sh
-ocre run -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both blinky-button.wasm
+ocre run -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image.wasm
 ```
 
 This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/gpio.md) with the files `value` and `edge`.
@@ -214,4 +208,4 @@ This is different from before:
 - `uname()` is the one of the C library, and knows nothing about the board.
 
 ## Contributing
-Want to add a new board or example? Fork the repo, create your sample under generic/ or board_specific/, and submit a pull request. Contributions are welcome
+Want to add an example? Fork the repo, create your sample under generic/, and submit a pull request. Contributions are welcome

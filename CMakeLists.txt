@@ -46,20 +46,14 @@ ocre_sample(generic/virtual-files/button)
 ocre_sample(generic/virtual-files/temperature-sensor)
 ocre_sample(generic/virtual-files/temperature-display)
 
-ocre_sample(board_specific/arduino_portenta_h7/blinky-h7)
-ocre_sample(board_specific/b_u585i_iot02a/blinky-button)
-ocre_sample(board_specific/b_u585i_iot02a/blinky-u585)
-ocre_sample(board_specific/b_u585i_iot02a/blinky-xmas)
-
 if(OCRE_NO_NETWORK)
-    message(NOTICE "The samples with a network are not built: echo-server, log_mirror_forwarder, modbus-client, modbus-server, webserver and webserver-complex. ${OCRE_NO_NETWORK}")
+    message(NOTICE "The samples with a network are not built: echo-server, log_mirror_forwarder, modbus-client, webserver and webserver-complex. ${OCRE_NO_NETWORK}")
 else()
     ocre_sample(generic/echo-server)
     ocre_sample(generic/log_mirror_forwarder syslog_webserver)
     ocre_sample(generic/modbus-client)
     ocre_sample(generic/webserver)
     ocre_sample(generic/webserver-complex)
-    ocre_sample(board_specific/b_u585i_iot02a/modbus-server)
 endif()
 
 # test images
