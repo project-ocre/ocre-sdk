@@ -20,3 +20,9 @@ target_link_libraries(ocre_api PRIVATE ocre_timerfd)
 # The functions of sys/timerfd.h
 add_library(ocre_timerfd STATIC timerfd.c)
 target_include_directories(ocre_timerfd PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
+
+# The POSIX timers, such as timer_create(). It has its own time.h and signal.h, which include the ones of the C library.
+add_library(ocre_timer STATIC timer.c)
+target_include_directories(ocre_timer PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include-timer)
+target_compile_definitions(ocre_timer PUBLIC _WASI_EMULATED_SIGNAL)
+target_link_libraries(ocre_timer PRIVATE ocre_timerfd)

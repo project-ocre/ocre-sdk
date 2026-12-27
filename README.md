@@ -121,6 +121,56 @@ ocre run -D /dev/timerfd=timerfd my-image.wasm
 
 `timerfd_create()`, `timerfd_settime()` and `timerfd_gettime()` work as in Linux. Only `TFD_TIMER_CANCEL_ON_SET` is not supported, and the only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
 
+### POSIX timers
+
+WASI does not have `timer_create()` either. The library `ocre_timer` adds it, with `timer_settime()`, `timer_gettime()`, `timer_getoverrun()` and `timer_delete()`. The program includes `time.h` and `signal.h`, as on other systems. The functions of the timers are called by a thread, so set `OCRE_THREADS` before `ocre.cmake` is included:
+
+```cmake
+set(OCRE_THREADS TRUE)
+include(/path/to/ocre-sdk/ocre.cmake)
+```
+
+```cmake
+target_link_libraries(my-image.wasm
+    PRIVATE
+    ocre_timer
+)
+```
+
+```c
+#include <signal.h>
+#include <time.h>
+
+static void tick(union sigval value)
+{
+    /* Each second, in another thread */
+}
+
+...
+
+timer_t timer;
+struct sigevent event = {.sigev_notify = SIGEV_THREAD, .sigev_notify_function = tick};
+const struct itimerspec times = {.it_value = {.tv_sec = 1}, .it_interval = {.tv_sec = 1}};
+
+timer_create(CLOCK_MONOTONIC, &event, &timer);
+timer_settime(timer, 0, &times, NULL);
+```
+
+It is on top of `timerfd`, so the container needs the same virtual file:
+
+```sh
+ocre run -D /dev/timerfd=timerfd my-image.wasm
+```
+
+This is different from other systems:
+
+- There is no `SIGEV_SIGNAL`, because WASI has no signals that interrupt a program. `timer_create()` fails with `ENOTSUP`, also with `NULL` instead of the `struct sigevent`, which means the same. `alarm()` and `setitimer()` do not exist.
+- One thread calls the functions of all the timers, one after the other. If a function is slow, the others wait, and `timer_getoverrun()` tells how many times were missed. It is one of the [threads](https://github.com/project-ocre/ocre-runtime/blob/main/docs/WritingContainers.md) that a container can have. `sigev_notify_attributes` is ignored.
+- Without `OCRE_THREADS`, only `SIGEV_NONE` works: the program asks with `timer_gettime()` how much time is left.
+- There can be 32 timers. The only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+
+If the program can wait with `poll()` or `read()`, `timerfd` is simpler, and needs no thread.
+
 ### ocre_api
 
 Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/FromOcreApi.md) has a replacement for each function.
