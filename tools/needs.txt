@@ -32,6 +32,7 @@ ok	x	/x=server,half-close	mount|/x|server|half-close|required|
 ok	x	/x=packets	mount|/x|packets||required|
 ok	x	/x=packet-server	mount|/x|packet-server||required|
 ok	x	/x=network,connect,listen	mount|/x|network|connect listen|required|
+ok	x	/x=network,connect,udp	mount|/x|network|connect udp|required|
 ok	x	/x=topic,ro,lost	mount|/x|topic|ro lost|required|
 ok	x	/x=topics,wo,lost	mount|/x|topics|wo lost|required|
 ok	x	/x=pin,in,edge	mount|/x|pin|in edge|required|
@@ -42,6 +43,7 @@ ok	x	/x=device,ro	mount|/x|device|ro|required|
 ok	x	/x=connection,wo	mount|/x|connection|wo|required|
 ok	x	/x=registers,width=1	mount|/x|registers|width=1|required|
 ok	x	/x=registers,width=2	mount|/x|registers|width=2|required|
+ok	x	/x=registers,ro,width=2	mount|/x|registers|ro width=2|required|
 
 # The name
 ok	a	/x=null	mount|/x|null||required|
@@ -109,6 +111,8 @@ error	x	/x=connection,ro,wo
 error	x	/x=pin,out,edge,in
 error	x	/x=registers,width=1,width=2
 error	x	/x=null,RO
+error	x	/x=null,about\=a
+error	x	/x=registers,wid\=th=1
 error	x	/x=null,=1
 error	x	/x=http,tls,tls
 

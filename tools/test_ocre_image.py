@@ -350,8 +350,9 @@ class Build(Test):
             self.fails("SOURCE_DATE_EPOCH", "build", "-t", "a", self.wasm)
 
     def test_notes(self):
-        result = self.build("-t", "a", "--need", "a:/a=timer", "--need", "b:/b=pin", "--need", "c:/c=null", self.wasm)
-        self.assertIn(b"experimental, and can change in a later Ocre: pin, timer\n", result.stderr)
+        result = self.build("-t", "a", "--need", "a:/a=timer", "--need", "b:/b=pin", "--need", "c:/c=null",
+                            "--need", "d:/d=random", self.wasm)
+        self.assertIn(b"experimental, and can change in a later Ocre: pin, random, timer\n", result.stderr)
         self.assertNotIn(b"Note", self.build("-t", "a", "--need", "a:/a=null", self.wasm).stderr)
 
     def test_arguments(self):
