@@ -140,10 +140,10 @@ These are the protocols:
 | `connection` | `ro`, `wo`, `half-close` |
 | `server` | `half-close` |
 | `packets`, `packet-server` | |
-| `network` | `connect`, `listen` |
+| `network` | `connect`, `listen`, `udp` |
 | `topic`, `topics` | `ro`, `wo`, `lost` |
 | `pin` | `in`, `out`, `edge` |
-| `registers` | `width=1`, `width=2`, `width=4` |
+| `registers` | `width=1`, `width=2`, `width=4`, `ro` |
 | `timer`, `timerfd`, `random`, `null` | |
 | `file`, `directory`, `device` | `ro` |
 
