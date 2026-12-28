@@ -165,6 +165,74 @@ This is different from other systems:
 
 If the program can wait with `poll()` or `read()`, `timerfd` is simpler, and needs no thread.
 
+### Sockets
+
+WASI preview 1 does not have `socket()`, `connect()`, `getaddrinfo()` and other functions for the network. The library `ocre_socket` adds them for TCP, with the usual headers such as `sys/socket.h` and `netdb.h`. Many programs do not have to change:
+
+```cmake
+target_link_libraries(my-image.wasm
+    PRIVATE
+    ocre_socket
+)
+```
+
+Without CMake, compile the two files together with the program:
+
+```sh
+/opt/wasi-sdk/bin/clang -Os -Iocre-sdk/include-socket -o my-image.wasm main.c ocre-sdk/socket.c ocre-sdk/netdb.c
+```
+
+It uses the [driver `net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) of Ocre, so the image needs no functions of the runtime engine for sockets:
+
+```sh
+ocre run -D /dev/network=net my-image.wasm
+```
+
+The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`.
+
+It works with IPv4 and IPv6, with and without `O_NONBLOCK`, with `poll()` and `select()`, and with [threads](#posix-timers) if `OCRE_THREADS` is set.
+
+This does not work, and fails with an error:
+
+| What | Error |
+|------|-------|
+| UDP and other types of sockets. For UDP, there is [another library](#udp) | `EPROTONOSUPPORT` |
+| `bind()` to one address. A server always listens on all of them, so use `0.0.0.0` or `::` | `EADDRNOTAVAIL` |
+| `connect()` after `bind()` with a port | `EOPNOTSUPP` |
+| The flags of `send()` and `recv()`, such as `MSG_PEEK`, except for `MSG_DONTWAIT`, `MSG_NOSIGNAL` and `MSG_WAITALL` | `EOPNOTSUPP` |
+| To enable `SO_REUSEPORT`, `SO_LINGER` or `IPV6_V6ONLY`, or to set the times of `SO_KEEPALIVE` | `ENOPROTOOPT` |
+
+This is different from other systems:
+
+- **Names:** `getaddrinfo()` does not look up the name. It returns an address that only this program understands, such as `240.0.0.1`, and `connect()` looks up the name. So `getaddrinfo()` also succeeds for a name that does not exist, and then `connect()` fails with `EHOSTUNREACH`. Do not show this address, or send it to another program. The names of services are only `http` and `https`. There is no `gethostbyname()` or `getnameinfo()`.
+- **Addresses:** `accept()` and `getpeername()` do not know the address of a client. They return `0.0.0.0` or `::`, with the port 0. `getsockname()` only knows the port of a server.
+- **A server with IPv4** also accepts clients with IPv6. Clients can already connect after `bind()`, before `listen()`. The second argument of `listen()` has no effect.
+- **Options without effect:** `SO_REUSEADDR` and `SO_KEEPALIVE` are always enabled. `TCP_NODELAY`, `SO_SNDBUF` and `SO_RCVBUF` succeed, but change nothing.
+- **`SO_ERROR`** only tells the result of `connect()`. If a connection breaks later, `read()` and `write()` tell the reason.
+- **`poll()`** returns `POLLNVAL` for a socket before `connect()`, `bind()` with a port, or `listen()`.
+- **`FIONREAD`** only tells if there is something to read, not how much.
+- **The numbers of the descriptors** are larger than `FD_SETSIZE`. `select()` works, but a program that compares them with it does not.
+
+On NuttX and Zephyr, a container can have fewer connections. NuttX only has IPv4, and `shutdown()` with `SHUT_WR` is not possible on Zephyr. The pages of [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md#differences-between-the-systems) and [`tcp_server`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/tcp_server.md#differences-between-the-systems) have the differences.
+
+#### UDP
+
+The virtual files have no UDP yet. For it, the runtime engine of Ocre has its own functions, with the library `socket_wasi_ext`. Its two files must be from the same version as the runtime engine, so they are not in this repository:
+
+- The archive of a release has them in `ocre-sdk/lib-socket`.
+- In a clone of the repository, give the absolute path of the runtime engine, which is a submodule of [ocre-runtime](https://github.com/project-ocre/ocre-runtime): `cmake -DWAMR_ROOT=/path/to/ocre-runtime/wasm-micro-runtime ..`. It can also be an environment variable.
+
+```cmake
+ocre_need_network()
+
+target_link_libraries(my-image.wasm
+    PRIVATE
+    socket_wasi_ext
+)
+```
+
+`ocre_need_network()` explains what to do if the files are missing. The program has to include `wasi_socket_ext.h` after `sys/socket.h`, and the container needs the [capability `networking`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#network). An image can only use one of the two libraries.
+
 ### ocre_api
 
 Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/FromOcreApi.md) has a replacement for each function.

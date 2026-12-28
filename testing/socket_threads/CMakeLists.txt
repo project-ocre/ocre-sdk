@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20.0)
+
+# The same test as in ../socket, and more of it
+set(OCRE_THREADS TRUE)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../ocre.cmake)
+
+add_subdirectory(../../ocre-sdk ocre-sdk)
+
+project(socket_threads)
+
+add_executable(socket_threads.wasm ../socket/main.c)
+
+target_link_libraries(socket_threads.wasm
+    PRIVATE
+    ocre_socket
+)

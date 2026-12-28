@@ -26,3 +26,8 @@ add_library(ocre_timer STATIC timer.c)
 target_include_directories(ocre_timer PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include-timer)
 target_compile_definitions(ocre_timer PUBLIC _WASI_EMULATED_SIGNAL)
 target_link_libraries(ocre_timer PRIVATE ocre_timerfd)
+
+# TCP sockets, on top of the driver net. It has its own headers for what the C library does not have.
+add_library(ocre_socket STATIC socket.c netdb.c)
+target_include_directories(ocre_socket PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include-socket)
+target_compile_options(ocre_socket PRIVATE -Os)
