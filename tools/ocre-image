@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3
+# @copyright Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build an OCI image from a WebAssembly file, without Docker, and give it to a registry or to a board."""
+
+import argparse
+import base64
+import datetime
+import hashlib
+import http.server
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from collections import namedtuple
+
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+INDEX = "application/vnd.oci.image.index.v1+json"
+CONFIG = "application/vnd.oci.image.config.v1+json"
+LAYER = "application/vnd.oci.image.layer.v1.tar"
+WASM_CONFIG = "application/vnd.wasm.config.v0+json"
+WASM_LAYER = "application/wasm"
+
+NAME_ANNOTATION = "io.containerd.image.name"
+TAG_ANNOTATION = "org.opencontainers.image.ref.name"
+OCRE = "org.project-ocre."
+NEED = OCRE + "need."
+
+# The limits of Ocre. An image that is over one of them would only fail later, on the board.
+MAX_DOCUMENT = 64 * 1024
+MAX_NEEDS = 32
+MAX_NEED = 256
+MAX_MANIFESTS = 64
+MAX_LAYER = 1024 * 1024 * 1024
+# Of a name in a tar header without extensions
+MAX_FILE_NAME = 100
+
+
+class ImageError(Exception):
+    """The reason for the user"""
+
+
+def printable(text):
+    """Text of somebody else, for a message"""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def check_text(what, text, control=False):
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise ImageError(f"{what} is not valid UTF-8") from None
+    if "\0" in text or not control and re.search(r"[\x00-\x1f\x7f-\x9f]", text):
+        raise ImageError(f"{what} has a control character")
+    return text
+
+
+# Needs. The parser of Ocre is in src/ocre/oci/needs.c, and both are tested with the cases in needs.txt.
+
+# Protocol: its words, and if what the container reads and writes can still change
+PROTOCOLS = {
+    "null": ((), False),
+    "random": ((), False),
+    "timer": ((), True),
+    "timerfd": ((), True),
+    "connection": (("ro", "wo", "half-close"), False),
+    "server": (("half-close",), False),
+    "packets": ((), False),
+    "packet-server": ((), False),
+    "network": (("connect", "listen"), True),
+    "topic": (("ro", "wo", "lost"), True),
+    "topics": (("ro", "wo", "lost"), True),
+    "pin": (("in", "out", "edge"), True),
+    "registers": (("width=1", "width=2", "width=4"), True),
+    "file": (("ro",), False),
+    "directory": (("ro",), False),
+    "device": (("ro",), False),
+}
+
+# Nothing can have both
+OPPOSITES = (("ro", "wo"), ("in", "out"))
+
+# known: False if only a newer Ocre could understand it
+Need = namedtuple("Need", "kind subject protocol words optional about known")
+
+
+def cut(text, delimiters):
+    """The text before the first delimiter, the delimiter and the rest. A backslash takes away the meaning of the next
+    character, as for the option -D of Ocre."""
+    token = ""
+    i = 0
+    while i < len(text) and text[i] not in delimiters:
+        if text[i] == "\\" and i + 1 < len(text):
+            i += 1
+        token += text[i]
+        i += 1
+    return token, text[i:i + 1], text[i + 1:]
+
+
+def clean_path(path):
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise ImageError(f"The path '{path}' has '..' in it")
+    return "/" + "/".join(parts)
+
+
+def parse_size(text):
+    match = re.fullmatch(r"([0-9]+)([KMG]?)", text)
+    size = int(match[1]) << {"": 0, "K": 10, "M": 20, "G": 30}[match[2]] if match else 0
+    if not 0 < size < 1 << 64:
+        raise ImageError(f"'{text}' is not a size, such as 512K or 2M")
+    return size
+
+
+def parse_subject(key, value):
+    """The kind, the subject, the protocol, and if it is known"""
+    if key.startswith("/"):
+        if not re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z0-9-]+)*(/[1-9][0-9]{0,3})?", value):
+            raise ImageError(f"'{value}' is not the name of a protocol")
+        # One with a dot is not from Ocre, but from the driver of an application
+        return "mount", clean_path(key), value, value in PROTOCOLS or "." in value
+    if key == "env":
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+            raise ImageError(f"'{value}' is not the name of an environment variable")
+    elif key == "capability":
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.:-]*", value):
+            raise ImageError(f"'{value}' is not the name of a capability")
+    elif key == "memory":
+        value = str(parse_size(value))
+    elif key == "ocre":
+        if not re.fullmatch(r"(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}", value):
+            raise ImageError(f"'{value}' is not a version of Ocre, such as 0.9.0")
+    elif re.fullmatch(r"[a-z][a-z0-9-]*", key) and key != "about" and value:
+        return key, value, None, False
+    else:
+        raise ImageError("A need begins with a path and '=', or with 'env=', 'capability=', 'memory=' or 'ocre='")
+    return key, value, None, True
+
+
+def parse_need(name, text):
+    """Returns None if the need is empty: this removes the one of the image below"""
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", name):
+        raise ImageError(f"'{name}' is not a name for a need: it has 1 to 32 of a-z, 0-9 and '-'")
+    check_text(f"The need '{name}'", text)
+    if len(text.encode()) > MAX_NEED:
+        raise ImageError(f"The need '{name}' is longer than {MAX_NEED} bytes")
+    if not text:
+        return None
+
+    try:
+        key, delimiter, rest = cut(text, "=")
+        value, delimiter, rest = cut(rest, ",")
+        kind, subject, protocol, known = parse_subject(key, value)
+
+        # Nobody but a newer Ocre knows the words of a protocol that is not in the list
+        words_known = protocol in PROTOCOLS or kind != "mount"
+        own = protocol is not None and "." in protocol
+        words = []
+        optional = False
+        about = None
+        while delimiter:
+            word, delimiter, rest = cut(rest, "=,")
+            value = None
+            if delimiter == "=":
+                value, delimiter, rest = cut(rest, ",")
+            if word == "optional" and value is None:
+                if optional:
+                    raise ImageError("'optional' is there twice")
+                optional = True
+                continue
+            if word == "about" and value is not None:
+                if about is not None:
+                    raise ImageError("'about' is there twice")
+                about = value
+                continue
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", word):
+                raise ImageError(f"'{word}' is not a word for a need")
+            if any(word == other.partition("=")[0] for other in words):
+                raise ImageError(f"'{word}' is there twice")
+            words.append(word if value is None else f"{word}={value}")
+            if not own and not (words_known and words[-1] in PROTOCOLS.get(protocol, ((),))[0]):
+                known = False
+        for pair in OPPOSITES:
+            if words_known and protocol and all(word in words for word in pair):
+                raise ImageError(f"It cannot have both '{pair[0]}' and '{pair[1]}'")
+    except ImageError as error:
+        raise ImageError(f"The need '{name}' is not valid: {error}") from None
+    return Need(kind, subject, protocol, words, optional, about, known)
+
+
+# Names. The parser of Ocre is in src/ocre/oci/reference.c, and both are tested with the cases in references.txt.
+
+Reference = namedtuple("Reference", "host path tag digest")
+
+
+def parse_reference(text):
+    """The host is None for a name without a registry"""
+    rest, at, digest = text.partition("@")
+    if at and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ImageError(f"The digest in '{printable(text)}' is not sha256: and 64 of 0-9 and a-f")
+
+    host = None
+    first, slash, path = rest.partition("/")
+    if slash and ("." in first or ":" in first):
+        label = r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+        match = re.fullmatch(rf"({label}(\.{label})*|\[[0-9A-Fa-f:]+\])(:(?P<port>[1-9][0-9]{{0,4}}))?", first)
+        if not match or int(match["port"] or 0) > 65535:
+            raise ImageError(f"'{printable(first)}' is not the address of a registry")
+        host = first
+        rest = path
+
+    path, colon, tag = rest.partition(":")
+    if colon and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+        raise ImageError(f"The tag in '{printable(text)}' is not valid")
+    part = r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*"
+    if not re.fullmatch(rf"{part}(/{part})*", path) or len(path) + (len(host) + 1 if host else 0) > 255:
+        raise ImageError(f"'{printable(text)}' is not a name for an image, such as ghcr.io/user/hello:1.0")
+    if host == "docker.io" and "/" not in path:
+        raise ImageError(f"There is no 'docker.io/{path}'. Its name is 'docker.io/library/{path}'")
+    if not colon:
+        tag = None if at else "latest"
+    return Reference(host, path, tag, digest or None)
+
+
+def format_reference(reference):
+    text = f"{reference.host}/" if reference.host else ""
+    text += reference.path
+    text += f":{reference.tag}" if reference.tag else ""
+    text += f"@{reference.digest}" if reference.digest else ""
+    return text
+
+
+# Tar files. The module tarfile writes other bytes in other versions of Python, so this does it.
+
+def tar_entry(name, data, mode):
+    name = name.encode()
+    if len(name) > MAX_FILE_NAME:
+        raise ImageError(f"The name of the file is longer than {MAX_FILE_NAME} bytes")
+
+    def header(checksum):
+        return struct.pack("100s8s8s8s12s12s8s1s100s6s2s32s32s8s8s155s12x", name, b"%07o" % mode, b"%07o" % 0,
+                           b"%07o" % 0, b"%011o" % len(data), b"%011o" % 0, checksum, b"0", b"", b"ustar", b"00",
+                           b"", b"", b"%07o" % 0, b"%07o" % 0, b"")
+
+    checksum = sum(header(b" " * 8))
+    return header(b"%06o\0 " % checksum) + data + bytes(-len(data) % 512)
+
+
+def tar(entries):
+    return b"".join(tar_entry(*entry) for entry in entries) + bytes(1024)
+
+
+def gzip(data):
+    """Always the same bytes with the same zlib. The module gzip adds the time."""
+    compress = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS, 9)
+    body = compress.compress(data) + compress.flush()
+    header = b"\x1f\x8b\x08\0\0\0\0\0\x02\xff"
+    return header + body + struct.pack("<II", zlib.crc32(data), len(data) & 0xffffffff)
+
+
+# The layout: a tar file with index.json, and all the others with their digest as the name
+
+def to_json(document):
+    return json.dumps(document, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
+
+
+def digest_of(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def is_manifest(media_type):
+    """Also an index. Docker has its own names for both."""
+    return media_type in (MANIFEST, INDEX) or media_type.startswith("application/vnd.docker.distribution.manifest.")
+
+
+def children(document):
+    """The descriptors in a manifest or an index"""
+    found = document.get("manifests", []) + document.get("layers", [])
+    return found + ([document["config"]] if "config" in document else [])
+
+
+class Layout:
+    # In this order in the file, so a board can refuse an image before the large files arrive
+    ORDER = (INDEX, MANIFEST, CONFIG, WASM_CONFIG)
+
+    def __init__(self):
+        self.blobs = {}
+        self.images = []
+        self._types = {}
+
+    def add(self, media_type, data):
+        if media_type in self.ORDER and len(data) > MAX_DOCUMENT:
+            raise ImageError(f"The settings of the image have {len(data)} bytes. The limit of Ocre is {MAX_DOCUMENT}")
+        digest = digest_of(data)
+        self.blobs[digest] = data
+        self._types[digest] = media_type
+        return {"mediaType": media_type, "digest": digest, "size": len(data)}
+
+    def to_bytes(self):
+        def rank(digest):
+            media_type = self._types[digest]
+            return self.ORDER.index(media_type) if media_type in self.ORDER else len(self.ORDER)
+
+        index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": self.images}
+        files = [("index.json", to_json(index)), ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')]
+        files += [("blobs/sha256/" + digest.partition(":")[2], self.blobs[digest])
+                  for digest in sorted(self.blobs, key=rank)]
+        return tar((name, data, 0o644) for name, data in files)
+
+    @classmethod
+    def read(cls, path):
+        """A file of this program, of Docker, Podman, skopeo or others"""
+        layout = cls()
+        files = {}
+        try:
+            with tarfile.open(path) as archive:
+                for member in archive:
+                    if member.isfile():
+                        files[os.path.normpath(member.name)] = archive.extractfile(member).read()
+        except (tarfile.TarError, zlib.error, EOFError):
+            raise ImageError(f"'{path}' is not a tar file with an image") from None
+        if "index.json" not in files:
+            raise ImageError(f"'{path}' has no index.json, so it is not an image in the OCI format")
+        for name, data in files.items():
+            directory, _, digest = name.rpartition("/")
+            if directory == "blobs/sha256":
+                if digest_of(data) != "sha256:" + digest:
+                    raise ImageError(f"'{path}' is damaged: the content of {printable(name)} is another one")
+                layout.blobs["sha256:" + digest] = data
+        try:
+            layout.images = json.loads(files["index.json"])["manifests"]
+            for image in layout.images:
+                layout.walk(image)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ImageError(f"'{path}' is not a valid image") from None
+        return layout
+
+    def walk(self, descriptor, seen=None):
+        """The descriptor and everything below it, each once, in the order in which a registry wants them"""
+        seen = set() if seen is None else seen
+        seen.add(descriptor["digest"])
+        found = []
+        if is_manifest(descriptor["mediaType"]) and descriptor["digest"] in self.blobs:
+            for child in children(json.loads(self.blobs[descriptor["digest"]])):
+                if child["digest"] not in seen:
+                    found += self.walk(child, seen)
+        return found + [descriptor]
+
+    def names(self, image):
+        annotations = image.get("annotations") or {}
+        for key in (NAME_ANNOTATION, TAG_ANNOTATION):
+            name = annotations.get(key)
+            try:
+                reference = parse_reference(name if isinstance(name, str) else "")
+            except ImageError:
+                continue
+            # Docker only writes the tag in the second one
+            if reference.tag and (key == NAME_ANNOTATION or reference.host):
+                return [reference._replace(digest=None)]
+        return []
+
+
+# Build
+
+def check_program(path, data, platform):
+    """Returns the format of a compiled file, or None for WebAssembly"""
+    system, architecture = platform.split("/")[:2]
+    is_wasm = architecture in ("wasm", "wasm32")
+    if data[:4] == b"\0asm":
+        if data[6:8] == b"\1\0":
+            raise ImageError(f"'{path}' is a component (wasip2). Ocre runs modules: build it for wasip1")
+        if not is_wasm:
+            raise ImageError(f"'{path}' is WebAssembly, so its platform is {system}/wasm and not {platform}")
+        if data[4:8] != b"\1\0\0\0":
+            raise ImageError(f"'{path}' has a version of WebAssembly that Ocre does not run")
+        return None
+    if data[:4] == b"\0aot" and len(data) >= 8:
+        if is_wasm:
+            raise ImageError(f"'{path}' is a compiled file (AOT), so its platform needs the processor: for example "
+                             f"--platform {system}/arm/v8m={path}")
+        return f"wamr-{struct.unpack('<I', data[4:8])[0]}"
+    if data[:4] == b"\x7fELF":
+        raise ImageError(f"'{path}' is a program for Linux, not WebAssembly")
+    raise ImageError(f"'{path}' is not a WebAssembly file")
+
+
+def parse_platform(text):
+    platform, equals, path = text.partition("=")
+    if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+(/[a-z0-9_.-]+)?", platform) or equals and not path:
+        raise ImageError(f"'{printable(text)}' is not a platform, such as wasip1/wasm or wasip1/arm/v8m=hello.aot")
+    if platform.startswith("wasip2/"):
+        raise ImageError("Ocre does not run components (wasip2)")
+    return platform, path or None
+
+
+def split_pair(option, text, what="NAME=VALUE"):
+    name, equals, value = text.partition("=")
+    if not equals or not name:
+        raise ImageError(f"{option} is {what}, and not '{printable(text)}'")
+    check_text(option, name)
+    return name, check_text(option, value, control=True)
+
+
+def put(where, option, name, value):
+    if name in where:
+        raise ImageError(f"{option}: '{name}' is there twice")
+    where[name] = value
+
+
+def parse_needs(options):
+    """The labels, and the names of the experimental protocols"""
+    texts = []
+    for text in options.need:
+        name, colon, need = text.partition(":")
+        if not colon:
+            raise ImageError(f"--need is NAME:NEED, such as led:/dev/led=pin,out, and not '{printable(text)}'")
+        texts.append((name, need))
+    for text in options.capability:
+        texts.append((re.sub("[^a-z0-9-]", "-", text.partition(",")[0]), "capability=" + text))
+    if options.memory:
+        texts.append(("memory", "memory=" + options.memory))
+    if len(texts) > MAX_NEEDS:
+        raise ImageError(f"There are {len(texts)} needs. The limit of Ocre is {MAX_NEEDS}")
+
+    labels = {}
+    experimental = set()
+    for name, text in texts:
+        need = parse_need(name, text)
+        if need and not need.known:
+            known = ", ".join(sorted(PROTOCOLS))
+            words = ", ".join(PROTOCOLS.get(need.protocol, ((),))[0]) or "no words"
+            raise ImageError(f"The need '{name}' has something that Ocre does not know: '{text}'. " + (
+                f"'{need.protocol}' has {words}" if need.protocol in PROTOCOLS else
+                f"The protocols are {known}. One of your own has a prefix, such as com.example.camera"))
+        if need and PROTOCOLS.get(need.protocol, ((), False))[1]:
+            experimental.add(need.protocol)
+        if NEED + name in labels:
+            raise ImageError(f"There are two needs with the name '{name}'")
+        labels[NEED + name] = text
+    return labels, sorted(experimental)
+
+
+def parse_settings(options):
+    """What is in the config for all the platforms"""
+    labels, experimental = parse_needs(options)
+    annotations = {}
+    for name, value in (("version", options.version), ("licenses", options.license), ("source", options.source),
+                        ("description", options.description)):
+        if value is not None:
+            annotations["org.opencontainers.image." + name] = check_text("--" + name, value, control=True)
+    labels.update(annotations)
+    if options.runtime:
+        if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", options.runtime):
+            raise ImageError(f"--runtime is ENGINE/INTERFACE, such as wamr/wasip1, and not '{options.runtime}'")
+        labels[OCRE + "runtime"] = options.runtime
+    for text in options.label:
+        name, value = split_pair("--label", text)
+        if name.startswith(OCRE):
+            raise ImageError(f"'{name}' belongs to Ocre. Use --need, --memory, --capability or --runtime")
+        put(labels, "--label", name, value)
+
+    environment = {}
+    for text in options.env:
+        put(environment, "--env", *split_pair("--env", text))
+    volumes = {}
+    for text in options.volume:
+        path = clean_path(check_text("--volume", text))
+        if not text.startswith("/") or path == "/":
+            raise ImageError(f"--volume is the absolute path of a directory, and not '{text}'")
+        put(volumes, "--volume", path, {})
+    ports = {}
+    for text in options.expose:
+        match = re.fullmatch(r"([1-9][0-9]{0,4})(/tcp|/udp)?", text)
+        if not match or int(match[1]) > 65535:
+            raise ImageError(f"--expose is PORT, PORT/tcp or PORT/udp, and not '{printable(text)}'")
+        put(ports, "--expose", match[1] + (match[2] or "/tcp"), {})
+
+    settings = {"Env": [f"{name}={value}" for name, value in environment.items()], "Volumes": volumes,
+                "ExposedPorts": ports, "Labels": labels}
+    return {key: value for key, value in settings.items() if value}, annotations, experimental
+
+
+def creation_time():
+    try:
+        seconds = int(os.environ.get("SOURCE_DATE_EPOCH") or 0)
+        time = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        raise ImageError("SOURCE_DATE_EPOCH is not a number of seconds") from None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_program(path):
+    size = os.path.getsize(path)
+    if size > MAX_LAYER:
+        raise ImageError(f"'{path}' is larger than 1 GB")
+    with open(path, "rb") as file:
+        return file.read()
+
+
+def add_platform(layout, options, settings, annotations, platform, path, name):
+    data = read_program(path)
+    aot = check_program(path, data, platform)
+    fields = dict(zip(("os", "architecture", "variant"), platform.split("/")))
+
+    if options.artifact:
+        if aot:
+            raise ImageError("The format of --artifact cannot say what a compiled file (AOT) needs")
+        layer = layout.add(WASM_LAYER, data)
+        config = layout.add(WASM_CONFIG, to_json({"created": creation_time(), "layerDigests": [layer["digest"]],
+                                                  **fields}))
+    else:
+        raw = tar([(name, data, 0o755)])
+        packed = options.compression == "gzip"
+        layer = layout.add(LAYER + "+gzip", gzip(raw)) if packed else layout.add(LAYER, raw)
+        settings = {**settings, "Entrypoint": ["/" + name], "WorkingDir": "/"}
+        if options.arguments:
+            settings["Cmd"] = options.arguments
+        if aot:
+            settings["Labels"] = {**settings.get("Labels", {}), OCRE + "aot": aot}
+        rootfs = {"type": "layers", "diff_ids": [digest_of(raw)]}
+        config = layout.add(CONFIG, to_json({"created": creation_time(), "config": settings, "rootfs": rootfs,
+                                             **fields}))
+
+    manifest = {"schemaVersion": 2, "mediaType": MANIFEST, "config": config, "layers": [layer]}
+    if annotations:
+        manifest["annotations"] = annotations
+    return {**layout.add(MANIFEST, to_json(manifest)), "platform": fields}
+
+
+def build(options):
+    """Returns the file, the digest of the image, and notes for the user"""
+    if not options.tag:
+        raise ImageError("The image needs a name: -t NAME")
+    reference = parse_reference(options.tag)
+    if reference.digest:
+        raise ImageError("Only the content of an image decides its digest, so it cannot be in the name")
+
+    platforms = [parse_platform(text) for text in options.platform or ["wasip1/wasm"]]
+    if len({platform for platform, _ in platforms}) != len(platforms):
+        raise ImageError("The same platform is there twice")
+    if len(platforms) > MAX_MANIFESTS:
+        raise ImageError(f"The limit of Ocre is {MAX_MANIFESTS} platforms")
+    if options.program and all(path for _, path in platforms):
+        raise ImageError(f"Nothing uses '{options.program}', because each --platform has a file")
+    if not options.program and not all(path for _, path in platforms):
+        raise ImageError("The WebAssembly file is missing")
+    name = check_text("The name of the file", os.path.basename(options.program or platforms[0][1]))
+    # In a layer, this would delete a file of the layer below
+    if name.startswith(".wh."):
+        raise ImageError("The name of the file cannot begin with '.wh.'")
+    for argument in options.arguments:
+        check_text("An argument of the program", argument, control=True)
+
+    settings, annotations, experimental = parse_settings(options)
+    if options.artifact and (settings.keys() - {"Labels"} or settings.get("Labels", {}) != annotations or
+                             options.arguments or options.compression):
+        raise ImageError("The format of --artifact has no place for arguments, needs and other settings. Only "
+                         "--version, --license, --source and --description are possible")
+
+    layout = Layout()
+    images = [add_platform(layout, options, settings, annotations, platform, path or options.program, name)
+              for platform, path in platforms]
+    notes = []
+    if len(images) > 1:
+        index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": images}
+        if annotations:
+            index["annotations"] = annotations
+        image = layout.add(INDEX, to_json(index))
+        if not any(re.match("wasi(p1)?/wasm", platform) for platform, _ in platforms):
+            notes.append("Without the platform wasip1/wasm, the image only runs on these processors")
+    else:
+        image = images[0]
+    image["annotations"] = {NAME_ANNOTATION: format_reference(reference), TAG_ANNOTATION: reference.tag}
+    layout.images = [image]
+    if experimental:
+        notes.append(f"These protocols are experimental, and can change in a later Ocre: {', '.join(experimental)}")
+    return layout.to_bytes(), image["digest"], notes
+
+
+def read_options(options):
+    """Adds what is in the file of --from. The command line wins, and both lists are used."""
+    if options.words:
+        options.program, *options.arguments = options.words
+    else:
+        options.program, options.arguments = None, []
+    if options.settings:
+        try:
+            import tomllib
+        except ImportError:
+            raise ImageError("--from needs Python 3.11 or newer") from None
+        with open(options.settings, "rb") as file:
+            try:
+                settings = tomllib.load(file)
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+                raise ImageError(f"'{options.settings}' is not valid: {error}") from None
+        directory = os.path.dirname(options.settings)
+        if isinstance(settings.get("program"), str):
+            settings["program"] = os.path.join(directory, settings["program"])
+        if isinstance(settings.get("platform"), list):
+            settings["platform"] = ["=".join([platform, os.path.join(directory, path)] if equals else [platform])
+                                    for platform, equals, path in (str(x).partition("=") for x in
+                                                                   settings["platform"])]
+        for name, value in settings.items():
+            old = getattr(options, name, None)
+            is_list = name in options.lists or name == "arguments"
+            if not is_list and name not in options.singles and name != "program":
+                raise ImageError(f"'{options.settings}': there is no setting '{name}'")
+            kind = bool if name == "artifact" else list if is_list else str
+            if not isinstance(value, kind) or is_list and not all(isinstance(item, str) for item in value):
+                expected = {bool: "true or false", list: "a list of strings", str: "a string"}[kind]
+                raise ImageError(f"'{options.settings}': '{name}' has to be {expected}")
+            if name == "compression" and value not in ("none", "gzip"):
+                raise ImageError(f"'{options.settings}': 'compression' is none or gzip")
+            if name in options.lists:
+                setattr(options, name, value + old)
+            elif not old:
+                setattr(options, name, value)
+
+
+def command_build(options):
+    read_options(options)
+    if options.output in (None, "-") and sys.stdout.isatty():
+        raise ImageError("The image cannot be written to a terminal. Use -o FILE")
+    data, digest, notes = build(options)
+    to_stdout = options.output in (None, "-")
+    if to_stdout:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    else:
+        with open(options.output, "wb") as file:
+            file.write(data)
+    for note in notes:
+        print("Note:", note, file=sys.stderr)
+    print(digest, file=sys.stderr if to_stdout else sys.stdout)
+
+
+# Push
+
+def is_local(host):
+    name = host.rpartition(":")[0] or host
+    return name == "localhost" or bool(re.fullmatch(r"127\.\d+\.\d+\.\d+", name))
+
+
+def read_login(host, path):
+    """The user and the password that "docker login" or "podman login" has stored, or None"""
+    home = os.path.expanduser("~")
+    environment = os.environ.get
+    files = [environment("REGISTRY_AUTH_FILE")]
+    files += [os.path.join(directory, "containers/auth.json")
+              for directory in (environment("XDG_RUNTIME_DIR"), environment("XDG_CONFIG_HOME") or home + "/.config")
+              if directory]
+    files.append(os.path.join(environment("DOCKER_CONFIG") or home + "/.docker", "config.json"))
+
+    # Podman can have one for each path. Docker Hub has the address of its first version.
+    parts = f"{host}/{path}".split("/")
+    keys = ["/".join(parts[:count]) for count in range(len(parts), 0, -1)] + [f"https://{host}"]
+    if host == "docker.io":
+        keys.append("https://index.docker.io/v1/")
+
+    for file in files:
+        if not file or not os.path.isfile(file):
+            continue
+        try:
+            with open(file, encoding="utf-8") as stream:
+                config = json.load(stream)
+            for key in keys:
+                login = config.get("auths", {}).get(key, {}).get("auth")
+                if login:
+                    user, _, password = base64.b64decode(login, validate=True).decode().partition(":")
+                    return user, password
+                # A program that keeps the passwords, which is the default of Docker Desktop
+                helper = config.get("credHelpers", {}).get(key) or (
+                    config.get("credsStore") if key in config.get("auths", {}) else None)
+                if helper:
+                    result = subprocess.run([f"docker-credential-{helper}", "get"], input=key.encode(),
+                                            stdout=subprocess.PIPE, check=True)
+                    login = json.loads(result.stdout)
+                    return login["Username"], login["Secret"]
+        except (ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+            raise ImageError(f"The login for {host} in '{file}' cannot be read: {type(error).__name__}") from None
+    return None
+
+
+class NoRedirection(urllib.request.HTTPRedirectHandler):
+    """urllib sends all the headers to the new address too, and one of them is the password"""
+
+    def redirect_request(self, *arguments):
+        return None
+
+
+class Registry:
+    def __init__(self, host, path, plain_http, login):
+        self.host = host
+        self.path = path
+        server = "registry-1.docker.io" if host == "docker.io" else host
+        self.plain_http = plain_http or is_local(host)
+        self.url = f"{'http' if self.plain_http else 'https'}://{server}"
+        self.login = login or read_login(host, path)
+        self.authorization = None
+        self.opener = urllib.request.build_opener(NoRedirection)
+
+    def send(self, method, url, data=None, headers=None):
+        """Returns the status, the headers and the content, also of an error"""
+        # The server can give any address, also one of a file here
+        if not url.startswith(("http:", "https:") if self.plain_http else "https:"):
+            raise ImageError(f"{self.host} wants to continue without encryption, at '{printable(url)}'")
+        request = urllib.request.Request(url, data, headers or {}, method=method)
+        try:
+            with self.opener.open(request, timeout=60) as answer:
+                return answer.status, answer.headers, answer.read()
+        except urllib.error.HTTPError as answer:
+            with answer:
+                return answer.code, answer.headers, answer.read()
+        except urllib.error.URLError as error:
+            hint = ""
+            if "SSL" in str(error.reason) and "WRONG_VERSION_NUMBER" in str(error.reason):
+                hint = ". If it has no encryption, use --plain-http"
+            raise ImageError(f"Cannot connect to {self.host}: {error.reason}{hint}") from None
+
+    def authorize(self, challenge):
+        """Do what the header WWW-Authenticate asks for"""
+        kind, _, rest = (challenge or "").partition(" ")
+        fields = dict(re.findall(r'(\w+)="([^"]*)"', rest))
+        basic = "Basic " + base64.b64encode(":".join(self.login).encode()).decode() if self.login else None
+        if kind.lower() == "basic" and basic:
+            self.authorization = basic
+        elif kind.lower() == "bearer" and "realm" in fields:
+            query = {"scope": f"repository:{self.path}:pull,push"}
+            if "service" in fields:
+                query["service"] = fields["service"]
+            url = fields["realm"] + ("&" if "?" in fields["realm"] else "?") + urllib.parse.urlencode(query)
+            status, _, content = self.send("GET", url, headers={"Authorization": basic} if basic else {})
+            if status != 200:
+                raise ImageError(self.reason("The login failed", status, content))
+            try:
+                answer = json.loads(content)
+                self.authorization = "Bearer " + (answer.get("token") or answer["access_token"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ImageError(f"{self.host} gave no token") from None
+        else:
+            raise ImageError(f"{self.host} needs a login. Use 'docker login {self.host}' or 'podman login "
+                             f"{self.host}', or give -u USER --password-stdin")
+
+    def request(self, method, url, data=None, content_type=None):
+        url = urllib.parse.urljoin(self.url, url)
+        for last in (False, True):
+            headers = {"Content-Type": content_type} if content_type else {}
+            # The place for an upload can be on another server
+            if self.authorization and url.startswith(self.url + "/"):
+                headers["Authorization"] = self.authorization
+            status, answer, content = self.send(method, url, data, headers)
+            if status != 401 or last or not url.startswith(self.url + "/"):
+                return status, answer, content
+            self.authorize(answer.get("WWW-Authenticate"))
+
+    def reason(self, what, status, content):
+        try:
+            error = json.loads(content)["errors"][0]
+            text = f"{error.get('code', '')} {error.get('message', '')}".strip()
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            text = ""
+        return f"{what}: {self.host} answered {status}{': ' if text else ''}{printable(text)}"
+
+    def push_blob(self, digest, data):
+        blobs = f"/v2/{self.path}/blobs/"
+        # It is already there. A redirection goes to the server that has it.
+        if 200 <= self.request("HEAD", blobs + digest)[0] < 400:
+            return
+        status, headers, content = self.request("POST", blobs + "uploads/", b"")
+        if status == 202 and headers.get("Location"):
+            url = urllib.parse.urljoin(self.url, headers["Location"])
+            url += ("&" if "?" in url else "?") + "digest=" + urllib.parse.quote(digest)
+            status, _, content = self.request("PUT", url, data, "application/octet-stream")
+        if status != 201:
+            raise ImageError(self.reason("The upload failed", status, content))
+
+    def push_manifest(self, name, media_type, data):
+        url = f"/v2/{self.path}/manifests/{name}"
+        status, _, content = self.request("PUT", url, data, media_type)
+        if status != 201:
+            raise ImageError(self.reason("The upload failed", status, content))
+
+
+def push(layout, image, reference, plain_http, login):
+    registry = Registry(reference.host, reference.path, plain_http, login)
+    for descriptor in layout.walk(image):
+        digest = descriptor["digest"]
+        if digest not in layout.blobs:
+            raise ImageError(f"{printable(digest)}, which belongs to the image, is not in the file")
+        data = layout.blobs[digest]
+        media_type = descriptor["mediaType"]
+        if is_manifest(media_type):
+            is_top = descriptor is image
+            registry.push_manifest(reference.tag if is_top and reference.tag else digest, media_type, data)
+        else:
+            registry.push_blob(digest, data)
+
+
+def command_push(options):
+    layout = Layout.read(options.file)
+    names = [parse_reference(name) for name in options.names]
+    login = None
+    if options.user or options.password_stdin:
+        if not options.user or not options.password_stdin:
+            raise ImageError("-u USER and --password-stdin are only possible together")
+        login = (options.user, sys.stdin.readline().rstrip("\r\n"))
+
+    if names and len(layout.images) != 1:
+        raise ImageError(f"'{options.file}' has {len(layout.images)} images. Other names are only possible for one")
+    pairs = [(image, name) for image in layout.images for name in names or layout.names(image)]
+    if not pairs:
+        raise ImageError(f"The image in '{options.file}' has no name. Give it after the file")
+    # Before the first upload
+    for image, name in pairs:
+        if not name.host:
+            raise ImageError(f"'{format_reference(name)}' has no registry. Give the full name after the file, such as "
+                             f"ghcr.io/user/{format_reference(name)}")
+        if name.digest and name.digest != image["digest"]:
+            raise ImageError(f"The image has the digest {printable(image['digest'])}, and not {name.digest}")
+    for image, name in pairs:
+        push(layout, image, name, options.plain_http, login)
+        print(f"{format_reference(name._replace(digest=None))}@{image['digest']}")
+
+
+# Serve
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """A registry that can only be read"""
+    protocol_version = "HTTP/1.1"
+    server_version = "ocre-image"
+    sys_version = ""
+    # Of a client that does not say anything
+    timeout = 60
+
+    def answer(self, status, content, headers=None):
+        self.send_response(status)
+        for name, value in {"Content-Type": "application/json", **(headers or {})}.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(content)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        repositories, blobs = self.server.repositories, self.server.blobs
+        match = re.fullmatch(r"/v2/(.+)/(manifests|blobs|tags)/([^/]+)", path)
+        if path in ("/v2", "/v2/"):
+            return self.answer(200, b"{}")
+        if not match or match[1] not in repositories:
+            return self.answer(404, b'{"errors":[{"code":"NAME_UNKNOWN","message":"There is no such image"}]}')
+        name, kind, what = match.groups()
+        tags = repositories[name]
+        if kind == "tags" and what == "list":
+            return self.answer(200, to_json({"name": name, "tags": sorted(tags)}))
+        digest = tags.get(what, what) if kind == "manifests" else what
+        if kind == "tags" or digest not in blobs:
+            return self.answer(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN","message":"It is not in the file"}]}')
+        media_type = "application/octet-stream"
+        if kind == "manifests":
+            media_type = self.server.types.get(digest, media_type)
+        return self.answer(200, blobs[digest], {"Content-Type": media_type, "Docker-Content-Digest": digest})
+
+    do_HEAD = do_GET
+
+
+def create_server(paths, address, port):
+    blobs, types, repositories = {}, {}, {}
+    for path in paths:
+        layout = Layout.read(path)
+        blobs.update(layout.blobs)
+        for image in layout.images:
+            types.update((item["digest"], item["mediaType"]) for item in layout.walk(image))
+            for name in layout.names(image):
+                tags = repositories.setdefault(name.path, {})
+                if tags.setdefault(name.tag, image["digest"]) != image["digest"]:
+                    raise ImageError(f"Two images have the name {name.path}:{name.tag}")
+    if not repositories:
+        raise ImageError("The images have no names")
+    try:
+        server = http.server.ThreadingHTTPServer((address, port), Handler)
+    except OSError as error:
+        raise ImageError(f"Cannot use the port {port}: {error.strerror}. Choose another one with --port") from None
+    server.blobs, server.types, server.repositories = blobs, types, repositories
+    return server
+
+
+def own_address():
+    """The address that others in the network can use. This sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def command_serve(options):
+    with create_server(options.files, options.address, options.port) as server:
+        address = own_address() if options.address == "0.0.0.0" else options.address
+        for path, tags in server.repositories.items():
+            for tag in tags:
+                print(f"ocre pull --plain-http {address}:{server.server_port}/{path}:{tag}", flush=True)
+        print("Press Ctrl-C to stop", file=sys.stderr)
+        server.serve_forever()
+
+
+# Command line
+
+def create_parser():
+    parser = argparse.ArgumentParser(prog="ocre-image", description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    command = commands.add_parser(
+        "build", allow_abbrev=False, help="make an image", usage="ocre-image build [OPTION...] FILE [ARGUMENT...]",
+        description="Makes a tar file with an image from a WebAssembly file. The arguments after the file are for the "
+        "program, if 'ocre run' gives none.")
+    command.set_defaults(function=command_build)
+    singles, lists = [], []
+
+    def add(names, metavar, text, many=False, **more):
+        action = command.add_argument(*names, metavar=metavar, help=text, action="append" if many else "store",
+                                      default=[] if many else None, **more)
+        (lists if many else singles).append(action.dest)
+
+    add(["-t", "--tag"], "NAME", "name of the image, such as ghcr.io/user/hello:1.0, or hello:1.0 without a registry")
+    add(["-o", "--output"], "FILE", "the tar file to write. Without it, the standard output")
+    add(["-e", "--env"], "NAME=VALUE", "environment variable", many=True)
+    add(["--need"], "NAME:NEED", "something that the container needs, such as led:/dev/led=pin,out,optional", many=True)
+    add(["--capability"], "NAME", "capability that the container needs, such as filesystem", many=True)
+    add(["--memory"], "SIZE", "memory that the container needs, such as 2M")
+    add(["--runtime"], "ENGINE/INTERFACE", "the only runtime engine that can run it, such as wamr/wasip1")
+    add(["--platform"], "PLATFORM[=FILE]", "by default wasip1/wasm. Several make one image for several platforms, with "
+        "files that are compiled (AOT) for a processor", many=True)
+    add(["--volume"], "PATH", "directory where the program writes", many=True)
+    add(["--expose"], "PORT", "port of a server in the container, only as information", many=True)
+    add(["--label"], "NAME=VALUE", "any other information", many=True)
+    add(["--version"], "TEXT", "version of the program")
+    add(["--license"], "TEXT", "license of the program, such as Apache-2.0")
+    add(["--source"], "URL", "where the source code is")
+    add(["--description"], "TEXT", "what the program does")
+    add(["--compression"], "none|gzip", "none by default. A board needs 41 KB more memory to load an image with gzip",
+        choices=("none", "gzip"))
+    command.add_argument("--artifact", action="store_true", help="make a Wasm OCI Artifact instead. It has no settings")
+    command.add_argument("--from", dest="settings", metavar="FILE.toml", help="read the options from a file")
+    command.add_argument("words", nargs=argparse.REMAINDER, metavar="FILE [ARGUMENT...]",
+                         help="the WebAssembly file, and arguments for the program")
+    # The file describes the image, and not where it goes
+    singles.remove("output")
+    command.set_defaults(singles=singles + ["artifact"], lists=lists)
+
+    command = commands.add_parser(
+        "push", allow_abbrev=False, help="upload an image to a registry",
+        description="Uploads the image in a file to the registry in its name. The login is the one of 'docker login' "
+        "or 'podman login'.")
+    command.set_defaults(function=command_push)
+    command.add_argument("--plain-http", action="store_true", help="the registry has no encryption")
+    command.add_argument("-u", "--user", metavar="USER", help="another login, with --password-stdin")
+    command.add_argument("--password-stdin", action="store_true", help="read the password from the standard input")
+    command.add_argument("file", metavar="FILE", help="a file of 'ocre-image build', 'ocre save' or others")
+    command.add_argument("names", nargs="*", metavar="NAME", help="other names, instead of the one in the file")
+
+    command = commands.add_parser(
+        "serve", allow_abbrev=False, help="give images to a board in the same network",
+        description="Works as a registry that can only be read, without encryption, for everybody in the network. It "
+        "prints the commands to download the images.")
+    command.set_defaults(function=command_serve)
+    command.add_argument("--address", default="0.0.0.0", help="address of this computer. By default, all of them")
+    command.add_argument("--port", type=int, default=5000, help="5000 by default")
+    command.add_argument("files", nargs="+", metavar="FILE", help="a file of 'ocre-image build'")
+    return parser
+
+
+def main(arguments=None):
+    options = create_parser().parse_args(arguments)
+    try:
+        options.function(options)
+    except ImageError as error:
+        print(f"ocre-image: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        name = f"'{error.filename}': " if error.filename else ""
+        print(f"ocre-image: {name}{error.strerror or error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,890 @@
+#!/usr/bin/env python3
+# @copyright Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests of ocre-image. They need no internet: the registries are in this process."""
+
+import base64
+import contextlib
+import gzip
+import hashlib
+import http.server
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import unittest.mock
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+PROGRAM = TOOLS / "ocre-image"
+WASM = b"\0asm\1\0\0\0"
+AOT = b"\0aot\6\0\0\0"
+WASI_SDK = pathlib.Path(os.environ.get("WASI_SDK_PATH", "/opt/wasi-sdk"))
+
+loader = importlib.machinery.SourceFileLoader("ocre_image", str(PROGRAM))
+sys.dont_write_bytecode = True
+ocre_image = importlib.util.module_from_spec(importlib.util.spec_from_loader("ocre_image", loader))
+loader.exec_module(ocre_image)
+
+
+def read_cases(name):
+    """The fields of each line. They are bytes, because some are not valid UTF-8 on purpose."""
+    for number, line in enumerate((TOOLS / name).read_text().split("\n"), 1):
+        if line and not line.startswith("#"):
+            fields = [urllib.parse.unquote_to_bytes(field) for field in line.split("\t")]
+            # As Python gives the arguments of a program
+            yield number, [os.fsdecode(field) for field in fields]
+
+
+class Cases(unittest.TestCase):
+    """The lists that the tests of Ocre use too"""
+
+    def test_needs(self):
+        results = set()
+        for number, (result, name, value, *parsed) in read_cases("needs.txt"):
+            with self.subTest(line=number):
+                results.add(result)
+                if result == "error":
+                    with self.assertRaises(ocre_image.ImageError):
+                        ocre_image.parse_need(name, value)
+                    continue
+                need = ocre_image.parse_need(name, value)
+                if result == "none":
+                    self.assertIsNone(need)
+                    continue
+                self.assertEqual(need.known, result == "ok")
+                text = "|".join((need.kind, need.subject, need.protocol or "", " ".join(need.words),
+                                 "optional" if need.optional else "required", need.about or ""))
+                self.assertEqual(text, parsed[0])
+        self.assertEqual(results, {"ok", "newer", "none", "error"})
+
+    def test_references(self):
+        for number, (result, name, *parsed) in read_cases("references.txt"):
+            with self.subTest(line=number):
+                if result == "error":
+                    with self.assertRaises(ocre_image.ImageError):
+                        ocre_image.parse_reference(name)
+                    continue
+                reference = ocre_image.parse_reference(name)
+                self.assertEqual("|".join(field or "" for field in reference), parsed[0])
+                self.assertEqual(ocre_image.parse_reference(ocre_image.format_reference(reference)), reference)
+
+
+class Image:
+    """What another program would see in the file"""
+
+    def __init__(self, data):
+        self.files = {}
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            self.members = archive.getmembers()
+            for member in self.members:
+                self.files[member.name] = archive.extractfile(member).read()
+        self.names = [member.name for member in self.members]
+        for name, content in self.files.items():
+            if name.startswith("blobs/"):
+                assert name == "blobs/sha256/" + hashlib.sha256(content).hexdigest()
+        self.top, = json.loads(self.files["index.json"])["manifests"]
+
+    def blob(self, descriptor):
+        content = self.files["blobs/sha256/" + descriptor["digest"][7:]]
+        assert len(content) == descriptor["size"]
+        return content
+
+    def json(self, descriptor):
+        return json.loads(self.blob(descriptor))
+
+    @property
+    def manifest(self):
+        return self.json(self.top)
+
+    @property
+    def config(self):
+        return self.json(self.manifest["config"])
+
+    @property
+    def layer(self):
+        return self.blob(self.manifest["layers"][0])
+
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = pathlib.Path(directory.name)
+        self.wasm = self.write("hello.wasm", WASM + b"program")
+        self.aot = self.write("hello.aot", AOT + b"compiled")
+        self.environment = {"PATH": os.environ["PATH"], "HOME": directory.name}
+
+    def write(self, name, data):
+        path = self.directory / name
+        path.write_bytes(data)
+        return str(path)
+
+    def run_tool(self, *arguments, **options):
+        """Runs it as the user does"""
+        return subprocess.run([sys.executable, str(PROGRAM), *arguments], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=self.environment, **options)
+
+    def fails(self, message, *arguments, **options):
+        result = self.run_tool(*arguments, **options)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertEqual(result.stdout, b"")
+        text = result.stderr.decode()
+        self.assertTrue(text.startswith("ocre-image: "), text)
+        self.assertEqual(text.count("\n"), 1, text)
+        self.assertIn(message, text)
+
+    def build(self, *arguments):
+        """Without a file, it is the image in the standard output"""
+        result = self.run_tool("build", *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def image(self, *arguments):
+        return Image(self.build("-t", "ghcr.io/user/hello:1.0", *arguments).stdout)
+
+
+class Build(Test):
+    ALL = ("--env", "MODE=auto", "-e", "TEXT=a\n\"b\" \u00e4=c", "--need", "led:/dev/led=pin,out,optional",
+           "--need", "server:/dev/server=connection,about=Where\\, exactly", "--capability", "filesystem,optional",
+           "--capability", "ocre:shared_heap", "--memory", "2M", "--runtime", "wamr/wasip1", "--volume", "/data/",
+           "--expose", "80", "--expose", "53/udp", "--label", "com.example.a=b=c", "--version", "1.0", "--license",
+           "Apache-2.0", "--source", "https://example.com/hello", "--description", "Says hello")
+
+    def test_minimal(self):
+        image = self.image(self.wasm)
+        blobs = ["blobs/sha256/" + item["digest"][7:] for item in (
+            image.top, image.manifest["config"], image.manifest["layers"][0])]
+        # The large file is the last one
+        self.assertEqual(image.names, ["index.json", "oci-layout", *blobs])
+        self.assertEqual(json.loads(image.files["oci-layout"]), {"imageLayoutVersion": "1.0.0"})
+        self.assertEqual(image.top["annotations"], {
+            "io.containerd.image.name": "ghcr.io/user/hello:1.0", "org.opencontainers.image.ref.name": "1.0"})
+        self.assertEqual(image.top["platform"], {"os": "wasip1", "architecture": "wasm"})
+        self.assertEqual(image.top["mediaType"], "application/vnd.oci.image.manifest.v1+json")
+        self.assertEqual(image.manifest["schemaVersion"], 2)
+        self.assertEqual(image.manifest["config"]["mediaType"], "application/vnd.oci.image.config.v1+json")
+        self.assertEqual(image.manifest["layers"][0]["mediaType"], "application/vnd.oci.image.layer.v1.tar")
+        self.assertNotIn("annotations", image.manifest)
+        self.assertEqual(image.config, {
+            "created": "1970-01-01T00:00:00Z", "os": "wasip1", "architecture": "wasm",
+            "config": {"Entrypoint": ["/hello.wasm"], "WorkingDir": "/"},
+            "rootfs": {"type": "layers", "diff_ids": [image.manifest["layers"][0]["digest"]]}})
+        with tarfile.open(fileobj=io.BytesIO(image.layer)) as layer:
+            member, = layer.getmembers()
+            self.assertEqual((member.name, member.mode, member.mtime, member.uid, member.gid),
+                             ("hello.wasm", 0o755, 0, 0, 0))
+            self.assertEqual(layer.extractfile(member).read(), WASM + b"program")
+
+    def test_same_bytes(self):
+        """In each run, and in each version of Python"""
+        images = {self.build("-t", "hello:1.0", *self.ALL, self.wasm, "--port", "80").stdout for _ in range(3)}
+        self.assertEqual(len(images), 1)
+        self.assertEqual(hashlib.sha256(images.pop()).hexdigest(),
+                         "b9ce8392e9e157cda91b76816455f73e8992fd7af1441a90e60319f32b6833d6")
+
+    def test_all_options(self):
+        image = self.image(*self.ALL, self.wasm, "--port", "80", "--env", "x", "")
+        annotations = {
+            "org.opencontainers.image.version": "1.0", "org.opencontainers.image.licenses": "Apache-2.0",
+            "org.opencontainers.image.source": "https://example.com/hello",
+            "org.opencontainers.image.description": "Says hello"}
+        self.assertEqual(image.manifest["annotations"], annotations)
+        self.assertEqual(image.config["config"], {
+            "Entrypoint": ["/hello.wasm"], "Cmd": ["--port", "80", "--env", "x", ""], "WorkingDir": "/",
+            "Env": ["MODE=auto", "TEXT=a\n\"b\" \u00e4=c"], "Volumes": {"/data": {}},
+            "ExposedPorts": {"80/tcp": {}, "53/udp": {}},
+            "Labels": {
+                **annotations, "com.example.a": "b=c", "org.project-ocre.runtime": "wamr/wasip1",
+                "org.project-ocre.need.led": "/dev/led=pin,out,optional",
+                "org.project-ocre.need.server": "/dev/server=connection,about=Where\\, exactly",
+                "org.project-ocre.need.filesystem": "capability=filesystem,optional",
+                "org.project-ocre.need.ocre-shared-heap": "capability=ocre:shared_heap",
+                "org.project-ocre.need.memory": "memory=2M"}})
+
+    def test_every_option_is_used(self):
+        """A new option needs a test"""
+        text = self.run_tool("build", "--help").stdout.decode()
+        source = pathlib.Path(__file__).read_text()
+        options = re.findall(r"^  (?:(-\w), )?(--[\w-]+)", text, re.MULTILINE)
+        self.assertGreater(len(options), 15)
+        for short, long in options:
+            self.assertTrue(f'"{long}"' in source or short and f'"{short}"' in source, long)
+
+    def test_from_file(self):
+        if sys.version_info < (3, 11):
+            self.write("a.toml", b"")
+            self.fails("needs Python 3.11", "build", "--from", str(self.directory / "a.toml"))
+            return
+        path = self.write("a.toml", rb'''
+            tag = "ghcr.io/user/hello:1.0"
+            program = "hello.wasm"
+            arguments = ["--port", "80"]
+            env = ["MODE=auto", "TEXT=a\n\"b\" \u00e4=c"]
+            need = ["led:/dev/led=pin,out,optional", 'server:/dev/server=connection,about=Where\, exactly']
+            capability = ["filesystem,optional", "ocre:shared_heap"]
+            memory = "2M"
+            runtime = "wamr/wasip1"
+            volume = ["/data/"]
+            expose = ["80", "53/udp"]
+            label = ["com.example.a=b=c"]
+            version = "1.0"
+            license = "Apache-2.0"
+            source = "https://example.com/hello"
+            description = "Says hello"
+            compression = "none"
+            artifact = false
+        ''')
+        expected = self.build("-t", "ghcr.io/user/hello:1.0", *self.ALL, self.wasm, "--port", "80").stdout
+        self.assertEqual(self.build("--from", path).stdout, expected)
+
+        # The command line wins, and its lists are added
+        image = Image(self.build("--from", path, "-t", "other:2", "--version", "2", "-e", "A=B", self.wasm, "x").stdout)
+        self.assertEqual(image.top["annotations"]["io.containerd.image.name"], "other:2")
+        self.assertEqual(image.manifest["annotations"]["org.opencontainers.image.version"], "2")
+        self.assertEqual(image.config["config"]["Env"][-1], "A=B")
+        self.assertEqual(image.config["config"]["Cmd"], ["x"])
+
+        path = self.write("b.toml", b'tag = "a:1"\nplatform = ["wasip1/wasm=hello.wasm", "wasip1/arm/v8m=hello.aot"]')
+        self.assertEqual(len(Image(self.build("--from", path).stdout).manifest["manifests"]), 2)
+
+        for text, message in ((b"a", "is not valid"), (b"\xff", "is not valid"), (b"tags = 'x'", "no setting 'tags'"),
+                              (b"output = 'x'", "no setting 'output'"), (b"tag = 1", "'tag' has to be a string"),
+                              (b"env = 'A=B'", "'env' has to be a list of strings"),
+                              (b"env = [1]", "'env' has to be a list of strings"),
+                              (b"artifact = 1", "'artifact' has to be true or false"),
+                              (b"program = 1", "'program' has to be a string"),
+                              (b"compression = 'zstd'", "none or gzip")):
+            with self.subTest(text=text):
+                self.fails(message, "build", "--from", self.write("c.toml", text))
+
+    def test_gzip(self):
+        image = self.image("--compression", "gzip", self.wasm)
+        plain = self.image("--compression", "none", self.wasm)
+        self.assertEqual(image.manifest["layers"][0]["mediaType"], "application/vnd.oci.image.layer.v1.tar+gzip")
+        self.assertEqual(gzip.decompress(image.layer), plain.layer)
+        # The digest of the content, and not the one of the compressed file
+        self.assertEqual(image.config, plain.config)
+
+    def test_platforms(self):
+        image = self.image("--platform", "wasip1/wasm/lime1", "--platform", "wasip1/arm/v8m=" + self.aot, "--version",
+                           "1.0", "--need", "a:/a=null", self.wasm)
+        self.assertEqual(image.top["mediaType"], "application/vnd.oci.image.index.v1+json")
+        self.assertNotIn("platform", image.top)
+        self.assertEqual(image.manifest["annotations"], {"org.opencontainers.image.version": "1.0"})
+        wasm, aot = image.manifest["manifests"]
+        self.assertEqual(wasm["platform"], {"os": "wasip1", "architecture": "wasm", "variant": "lime1"})
+        self.assertEqual(aot["platform"], {"os": "wasip1", "architecture": "arm", "variant": "v8m"})
+        for item in (wasm, aot):
+            config = image.json(image.json(item)["config"])
+            self.assertEqual({key: config[key] for key in item["platform"]}, item["platform"])
+            self.assertEqual(config["config"]["Entrypoint"], ["/hello.wasm"])
+            self.assertEqual(config["config"]["Labels"].get("org.project-ocre.aot"), "wamr-6" if item is aot else None)
+        # The small files, and then the layers
+        sizes = [len(image.files[name]) for name in image.names[2:]]
+        self.assertEqual(len(sizes), 7)
+        self.assertLess(max(sizes[:5]), min(sizes[5:]))
+
+        # Without another file
+        self.assertEqual(self.image("--platform", "wasi/wasm=" + self.wasm).config["os"], "wasi")
+        result = self.build("-t", "a", "--platform", "wasip1/arm=" + self.aot,
+                            "--platform", "wasip1/xtensa=" + self.aot)
+        self.assertIn(b"Without the platform wasip1/wasm", result.stderr)
+        # The same content is only there once
+        self.assertEqual(len(Image(result.stdout).names), 2 + 1 + 2 + 2 + 1)
+
+    def test_artifact(self):
+        image = self.image("--artifact", "--version", "1.0", self.wasm)
+        self.assertEqual(image.manifest["config"]["mediaType"], "application/vnd.wasm.config.v0+json")
+        layer, = image.manifest["layers"]
+        self.assertEqual(layer["mediaType"], "application/wasm")
+        self.assertEqual(image.layer, WASM + b"program")
+        self.assertEqual(image.config, {"created": "1970-01-01T00:00:00Z", "os": "wasip1", "architecture": "wasm",
+                                        "layerDigests": [layer["digest"]]})
+        for more in (["--env", "A=B"], ["--need", "a:/a=null"], ["--label", "a=b"], ["--compression", "gzip"],
+                     ["--volume", "/a"], ["--expose", "1"], ["--memory", "1"], ["--runtime", "a/b"]):
+            with self.subTest(more=more):
+                self.fails("has no place for", "build", "-t", "a", "--artifact", *more, self.wasm)
+        self.fails("has no place for", "build", "-t", "a", "--artifact", self.wasm, "argument")
+        self.fails("compiled file", "build", "-t", "a", "--artifact", "--platform", "wasip1/arm", self.aot)
+
+    def test_output(self):
+        path = self.directory / "out.tar"
+        result = self.build("-t", "hello", "-o", str(path), self.wasm)
+        image = Image(path.read_bytes())
+        self.assertEqual(result.stdout.decode().strip(), image.top["digest"])
+        self.assertEqual(image.top["annotations"]["io.containerd.image.name"], "hello:latest")
+        result = self.build("-t", "hello", "--output", "-", self.wasm)
+        self.assertEqual(result.stdout, path.read_bytes())
+        self.assertEqual(result.stderr.decode().strip(), image.top["digest"])
+
+        if os.name == "posix":
+            import pty
+            terminal, end = pty.openpty()
+            result = subprocess.run([sys.executable, str(PROGRAM), "build", "-t", "a", self.wasm], stdout=end,
+                                    stderr=subprocess.PIPE)
+            os.close(end)
+            os.close(terminal)
+            self.assertIn(b"cannot be written to a terminal", result.stderr)
+
+    def test_time(self):
+        self.environment["SOURCE_DATE_EPOCH"] = "1798475337"
+        self.assertEqual(self.image(self.wasm).config["created"], "2026-12-28T16:28:57Z")
+        for value in ("x", "9" * 30):
+            self.environment["SOURCE_DATE_EPOCH"] = value
+            self.fails("SOURCE_DATE_EPOCH", "build", "-t", "a", self.wasm)
+
+    def test_notes(self):
+        result = self.build("-t", "a", "--need", "a:/a=timer", "--need", "b:/b=pin", "--need", "c:/c=null", self.wasm)
+        self.assertIn(b"experimental, and can change in a later Ocre: pin, timer\n", result.stderr)
+        self.assertNotIn(b"Note", self.build("-t", "a", "--need", "a:/a=null", self.wasm).stderr)
+
+    def test_arguments(self):
+        """Everything after the file is for the program, whatever it is"""
+        for arguments in (["--help"], ["--e"], ["-t", "x"], ["a", "--", "b"], ["-"]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.image(self.wasm, *arguments).config["config"]["Cmd"], arguments)
+
+    def test_errors(self):
+        def write(name, data):
+            return self.write(name, data)
+
+        long = "a" * 97 + ".wasm"
+        cases = (
+            ("needs a name", self.wasm),
+            ("is not a name for an image", "-t", "Hello", self.wasm),
+            ("Its name is 'docker.io/library/hello'", "-t", "docker.io/hello", self.wasm),
+            ("cannot be in the name", "-t", "a@sha256:" + "0" * 64, self.wasm),
+            ("file is missing", "-t", "a"),
+            ("No such file", "-t", "a", str(self.directory / "none.wasm")),
+            ("irectory", "-t", "a", str(self.directory)),
+            ("No such file", "-t", "a", "-o", str(self.directory / "none" / "a.tar"), self.wasm),
+            ("is a component (wasip2)", "-t", "a", write("c.wasm", b"\0asm\x0d\0\1\0")),
+            ("version of WebAssembly", "-t", "a", write("v.wasm", b"\0asm\2\0\0\0")),
+            ("is a program for Linux", "-t", "a", write("elf", b"\x7fELF\2\1\1\0")),
+            ("is not a WebAssembly file", "-t", "a", write("empty", b"")),
+            ("is not a WebAssembly file", "-t", "a", write("short", b"\0aot")),
+            ("longer than 100 bytes", "-t", "a", write(long, WASM)),
+            ("cannot begin with '.wh.'", "-t", "a", write(".wh.a", WASM)),
+            ("needs the processor", "-t", "a", self.aot),
+            ("its platform is wasip1/wasm", "-t", "a", "--platform", "wasip1/arm", self.wasm),
+            ("is not a platform", "-t", "a", "--platform", "wasip1", self.wasm),
+            ("is not a platform", "-t", "a", "--platform", "a/b/c/d", self.wasm),
+            ("is not a platform", "-t", "a", "--platform", "wasip1/wasm=", self.wasm),
+            ("does not run components", "-t", "a", "--platform", "wasip2/wasm", self.wasm),
+            ("platform is there twice", "-t", "a", "--platform", "a/b", "--platform", "a/b", self.wasm),
+            ("Nothing uses", "-t", "a", "--platform", "wasip1/wasm=" + self.wasm, self.wasm),
+            ("--need is NAME:NEED", "-t", "a", "--need", "/dev/led=pin", self.wasm),
+            ("is not a name for a need", "-t", "a", "--need", "A:/a=null", self.wasm),
+            ("'/a=gpio,out'. The protocols are", "-t", "a", "--need", "a:/a=gpio,out", self.wasm),
+            ("'pin' has in, out, edge", "-t", "a", "--need", "a:/a=pin,output", self.wasm),
+            ("'null' has no words", "-t", "a", "--need", "a:/a=null,ro", self.wasm),
+            ("cannot have both 'ro' and 'wo'", "-t", "a", "--need", "a:/a=topic,ro,wo", self.wasm),
+            ("two needs with the name 'a'", "-t", "a", "--need", "a:/a=null", "--need", "a:/b=null", self.wasm),
+            ("is longer than 256 bytes", "-t", "a", "--need", "a:/a=null,about=" + "a" * 250, self.wasm),
+            ("There are 33 needs", "-t", "a", *[f"--need=n{i}:/{i}=null" for i in range(33)], self.wasm),
+            ("is not a size", "-t", "a", "--memory", "2MB", self.wasm),
+            ("is not the name of a capability", "-t", "a", "--capability", "A", self.wasm),
+            ("--runtime is ENGINE/INTERFACE", "-t", "a", "--runtime", "wamr", self.wasm),
+            ("--env is NAME=VALUE", "-t", "a", "--env", "HOME", self.wasm),
+            ("--env is NAME=VALUE", "-t", "a", "--env", "=x", self.wasm),
+            ("'A' is there twice", "-t", "a", "--env", "A=1", "--env", "A=2", self.wasm),
+            ("control character", "-t", "a", "--env", "A\n=1", self.wasm),
+            ("control character", "-t", "a", "--env", "A\x9b=1", self.wasm),
+            ("not valid UTF-8", "-t", "a", "--env", b"A=\xff", self.wasm),
+            ("not valid UTF-8", "-t", "a", self.wasm, b"\xff"),
+            ("absolute path", "-t", "a", "--volume", "data", self.wasm),
+            ("absolute path", "-t", "a", "--volume", "/", self.wasm),
+            ("has '..' in it", "-t", "a", "--volume", "/a/..", self.wasm),
+            ("'/a' is there twice", "-t", "a", "--volume", "/a", "--volume", "/a/", self.wasm),
+            ("--expose is PORT", "-t", "a", "--expose", "http", self.wasm),
+            ("--expose is PORT", "-t", "a", "--expose", "65536", self.wasm),
+            ("--expose is PORT", "-t", "a", "--expose", "80/sctp", self.wasm),
+            ("'80/tcp' is there twice", "-t", "a", "--expose", "80", "--expose", "80/tcp", self.wasm),
+            ("--label is NAME=VALUE", "-t", "a", "--label", "a", self.wasm),
+            ("belongs to Ocre", "-t", "a", "--label", "org.project-ocre.need.a=/a=null", self.wasm),
+            ("The limit of Ocre is 65536", "-t", "a", "--label", "a=" + "a" * 65536, self.wasm),
+            ("limit of Ocre is 64 platforms", "-t", "a", *[f"--platform=wasip1/a{i}" for i in range(65)], self.aot),
+        )
+        for message, *arguments in cases:
+            with self.subTest(arguments=arguments):
+                self.fails(message, "build", *arguments)
+
+        # Too large to do it with a real file
+        with open(self.directory / "large.wasm", "wb") as file:
+            file.write(WASM)
+            file.truncate(1024 ** 3 + 1)
+        self.fails("larger than 1 GB", "build", "-t", "a", str(self.directory / "large.wasm"))
+
+        # An abbreviation today could be another option tomorrow
+        self.assertEqual(self.run_tool("build", "-t", "a", "--vers", "1", self.wasm).returncode, 2)
+        self.assertEqual(self.run_tool().returncode, 2)
+
+
+class Registry(http.server.ThreadingHTTPServer):
+    """A registry in memory, which can also do what the real ones do: ask for a login, keep the files on another
+    server, or fail"""
+
+    def __init__(self, login=None, storage=None, fail=None):
+        super().__init__(("127.0.0.1", 0), RegistryHandler)
+        self.login = login
+        self.storage = storage
+        self.fail = fail or {}
+        self.blobs = {}
+        self.manifests = {}
+        self.requests = []
+        self.host = f"127.0.0.1:{self.server_port}"
+        self.thread = threading.Thread(target=self.serve_forever)
+        self.thread.start()
+
+    def close(self):
+        self.shutdown()
+        self.thread.join()
+        self.server_close()
+
+    def handle_error(self, request, client_address):
+        # The client closes the connection when it gives up
+        pass
+
+
+class RegistryHandler(http.server.BaseHTTPRequestHandler):
+    TOKEN = "Bearer secret-token"
+
+    def log_message(self, *arguments):
+        pass
+
+    def answer(self, status, content=b"", **headers):
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(content)
+
+    def handle_request(self):
+        server = self.server
+        data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        authorization = self.headers.get("Authorization")
+        server.requests.append((self.command, url.path, authorization, query))
+
+        for (method, part), answer in server.fail.items():
+            if method == self.command and part in url.path:
+                return self.answer(*answer[:2], **answer[2])
+        if url.path == "/token":
+            basic = "Basic " + base64.b64encode(b"user:pass:word").decode()
+            if authorization not in (None, basic):
+                return self.answer(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"wrong password"}]}')
+            return self.answer(200, b'{"token":"secret-token"}' if authorization else b'{"access_token":"anonymous"}')
+        if url.path.startswith("/storage/"):
+            server.blobs[query["digest"]] = data
+            return self.answer(201)
+        if server.login == "bearer" and authorization != self.TOKEN:
+            challenge = f'Bearer realm="http://{server.host}/token",service="test",scope="repository:x:pull"'
+            if authorization == "Bearer anonymous":
+                return self.answer(403, b'{"errors":[{"code":"DENIED","message":"not\\n allowed"}]}')
+            return self.answer(401, WWW_Authenticate=challenge)
+        if server.login == "basic" and authorization != "Basic " + base64.b64encode(b"user:pass:word").decode():
+            return self.answer(401, WWW_Authenticate='Basic realm="test"')
+
+        path, _, name = url.path.rpartition("/")
+        if self.command == "HEAD" and path.endswith("/blobs"):
+            return self.answer(200 if name in server.blobs else 404)
+        if self.command == "POST" and path.endswith("/blobs/uploads"):
+            host = f"http://{server.storage.host}/storage/1?a=b" if server.storage else url.path + "1"
+            return self.answer(202, Location=host)
+        if self.command == "PUT" and path.endswith("/blobs/uploads"):
+            assert query["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+            server.blobs[query["digest"]] = data
+            return self.answer(201)
+        if self.command == "PUT" and path.endswith("/manifests"):
+            known = {**server.blobs, **server.manifests, **(server.storage.blobs if server.storage else {})}
+            document = json.loads(data)
+            for item in document.get("layers", []) + document.get("manifests", []):
+                assert item["digest"] in known, "the order is wrong"
+            assert self.headers["Content-Type"] == document["mediaType"]
+            server.manifests["sha256:" + hashlib.sha256(data).hexdigest()] = data
+            server.manifests[path[len("/v2/"):-len("/manifests")] + ":" + name] = data
+            return self.answer(201)
+        return self.answer(404)
+
+    do_GET = do_HEAD = do_POST = do_PUT = handle_request
+
+
+class Push(Test):
+    def start(self, **options):
+        registry = Registry(**options)
+        self.addCleanup(registry.close)
+        return registry
+
+    def make(self, name, *arguments):
+        path = str(self.directory / "image.tar")
+        self.build("-t", name, "-o", path, *(arguments or [self.wasm]))
+        return path
+
+    def push(self, *arguments, **options):
+        result = self.run_tool("push", *arguments, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.decode()
+
+    def store_login(self, name, **config):
+        path = self.directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config))
+        return str(path)
+
+    AUTH = base64.b64encode(b"user:pass:word").decode()
+
+    def test_push(self):
+        registry = self.start()
+        path = self.make(f"{registry.host}/user/hello:1.0")
+        image = Image(pathlib.Path(path).read_bytes())
+        self.assertEqual(self.push(path), f"{registry.host}/user/hello:1.0@{image.top['digest']}\n")
+        self.assertEqual(registry.manifests["user/hello:1.0"], image.blob(image.top))
+        self.assertEqual(registry.blobs, {item["digest"]: image.blob(item) for item in
+                                          [image.manifest["config"], *image.manifest["layers"]]})
+
+        # Nothing large is sent again. Other names are possible, also with the digest.
+        registry.requests.clear()
+        names = [f"{registry.host}/a/b:x", f"{registry.host}/c@{image.top['digest']}"]
+        self.push(path, *names)
+        self.assertEqual({method for method, *_ in registry.requests}, {"HEAD", "PUT"})
+        self.assertEqual(registry.manifests["a/b:x"], image.blob(image.top))
+        self.assertIn("c:" + image.top["digest"], registry.manifests)
+
+    def test_platforms(self):
+        registry = self.start()
+        path = self.make(f"{registry.host}/hello:1.0", "--platform", "wasip1/wasm", "--platform",
+                         "wasip1/arm=" + self.aot, self.wasm)
+        self.push(path)
+        index = json.loads(registry.manifests["hello:1.0"])
+        self.assertEqual(len(index["manifests"]), 2)
+        for item in index["manifests"]:
+            self.assertIn(item["digest"], registry.manifests)
+
+    def test_login(self):
+        logins = {self.AUTH: True, base64.b64encode(b"user:wrong").decode(): False}
+        for kind in ("bearer", "basic"):
+            registry = self.start(login=kind)
+            path = self.make(f"{registry.host}/user/hello:1.0")
+            for auth, works in logins.items():
+                with self.subTest(kind=kind, works=works):
+                    file = self.store_login(".docker/config.json", auths={registry.host: {"auth": auth}})
+                    if works:
+                        self.push(path)
+                    else:
+                        self.fails("answered 401", "push", path)
+                    os.remove(file)
+        scopes = {query.get("scope") for _, url, _, query in registry.requests if url == "/token"}
+        self.assertFalse(scopes)
+
+    def test_login_places(self):
+        registry = self.start(login="basic")
+        path = self.make(f"{registry.host}/user/hello:1.0")
+        self.fails(f"needs a login. Use 'docker login {registry.host}'", "push", path)
+
+        key = registry.host
+        self.environment["REGISTRY_AUTH_FILE"] = str(self.directory / "one.json")
+        self.environment["XDG_RUNTIME_DIR"] = str(self.directory / "two")
+        self.environment["DOCKER_CONFIG"] = str(self.directory / "four")
+        for name, key in (("one.json", registry.host), ("two/containers/auth.json", registry.host + "/user"),
+                          (".config/containers/auth.json", registry.host + "/user/hello"),
+                          ("four/config.json", "https://" + registry.host)):
+            with self.subTest(name=name):
+                file = self.store_login(name, auths={"other": {"auth": "x"}, key: {"auth": self.AUTH}})
+                self.push(path)
+                os.remove(file)
+
+        # Another path is another login
+        file = self.store_login("one.json", auths={registry.host + "/use": {"auth": self.AUTH}})
+        self.fails("needs a login", "push", path)
+
+        # A program that keeps the password
+        helper = self.directory / "bin" / "docker-credential-test"
+        helper.parent.mkdir()
+        helper.write_text('#!/bin/sh\nread -r host\n[ "$1 $host" = "get %s" ] || exit 1\n'
+                          'echo \'{"Username":"user","Secret":"pass:word"}\'\n' % registry.host)
+        helper.chmod(0o755)
+        self.environment["PATH"] = f"{helper.parent}:{self.environment['PATH']}"
+        for config in ({"credHelpers": {registry.host: "test"}},
+                       {"credsStore": "test", "auths": {registry.host: {}}}):
+            self.store_login("one.json", **config)
+            self.push(path)
+        self.store_login("one.json", credsStore="test")
+        self.fails("needs a login", "push", path)
+
+        for config in ({"auths": {registry.host: {"auth": "%"}}}, {"auths": []}, {"credHelpers": {registry.host: "test"}}):
+            helper.write_text("#!/bin/sh\nexit 1\n")
+            self.store_login("one.json", **config)
+            self.fails("cannot be read", "push", path)
+
+    def test_password(self):
+        registry = self.start(login="bearer")
+        path = self.make(f"{registry.host}/user/hello:1.0")
+        self.push("-u", "user", "--password-stdin", path, input=b"pass:word\n")
+        token, = [query for _, url, _, query in registry.requests if url == "/token"]
+        self.assertEqual(token, {"scope": "repository:user/hello:pull,push", "service": "test"})
+        self.fails("answered 401: UNAUTHORIZED wrong password", "push", "-u", "x", "--password-stdin", path, input=b"y")
+        self.fails("only possible together", "push", "-u", "x", path)
+        self.fails("only possible together", "push", "--password-stdin", path, input=b"")
+        # Without a login, a registry can also give a token that is not enough
+        self.fails("answered 403: DENIED not? allowed", "push", path)
+
+    def test_other_server(self):
+        """The files can be on another server, which must never get the token"""
+        storage = self.start()
+        registry = self.start(login="bearer", storage=storage)
+        self.store_login(".docker/config.json", auths={registry.host: {"auth": self.AUTH}})
+        self.push(self.make(f"{registry.host}/user/hello:1.0"))
+        self.assertEqual(len(storage.blobs), 2)
+        self.assertEqual({authorization for _, _, authorization, _ in storage.requests}, {None})
+        self.assertEqual(storage.requests[0][3]["a"], "b")
+
+        # A file that is already there. This redirection is not followed.
+        storage.requests.clear()
+        registry.fail = {("HEAD", "/blobs/"): (307, b"", {"Location": f"http://{storage.host}/x"})}
+        self.push(str(self.directory / "image.tar"))
+        self.assertEqual(storage.requests, [])
+
+    def test_failures(self):
+        denied = b'{"errors":[{"code":"DENIED","message":"no\\u001b[31m"}]}'
+        for request, content, message in (
+                (("POST", "/uploads"), denied, "answered 500: DENIED no?[31m"),
+                (("PUT", "/uploads"), b"[]", "answered 500"), (("PUT", "/manifests"), b"{", "answered 500")):
+            with self.subTest(request=request):
+                registry = self.start(fail={request: (500, content, {})})
+                self.fails(message, "push", self.make(f"{registry.host}/hello:1.0"))
+        registry = self.start(fail={("POST", "/uploads"): (202, b"", {})})
+        self.fails("answered 202", "push", self.make(f"{registry.host}/hello:1.0"))
+        registry = self.start(login="bearer", fail={("GET", "/token"): (200, b"{}", {})})
+        self.fails("gave no token", "push", self.make(f"{registry.host}/hello:1.0"))
+        registry.close()
+        self.fails("Cannot connect", "push", self.make(f"{registry.host}/hello:1.0"))
+
+    def test_encryption(self):
+        """Never without it, if nobody said so"""
+        registry = ocre_image.Registry("registry.example.com", "a", False, ("user", "password"))
+        self.assertEqual(registry.url, "https://registry.example.com")
+        with self.assertRaisesRegex(ocre_image.ImageError, "without encryption"):
+            registry.request("PUT", "http://registry.example.com/x", b"")
+        with self.assertRaisesRegex(ocre_image.ImageError, "without encryption"):
+            registry.authorize('Bearer realm="http://auth.example.com/token"')
+        # Also if it may be without encryption, the server cannot make us read a file here
+        for plain in (False, True):
+            registry = ocre_image.Registry("registry.example.com", "a", plain, None)
+            with self.assertRaisesRegex(ocre_image.ImageError, "without encryption, at 'file:///etc/hosts"):
+                registry.authorize('Bearer realm="file:///etc/hosts"')
+        for host, plain in (("localhost:5000", True), ("localhost", True), ("127.0.0.1:1", True),
+                            ("localhost.example.com", False), ("127.0.0.1.example.com:5000", False), ("[::1]:5", False)):
+            self.assertEqual(ocre_image.Registry(host, "a", False, ("a", "b")).plain_http, plain, host)
+        self.assertEqual(ocre_image.Registry("10.0.0.1", "a", True, ("a", "b")).url, "http://10.0.0.1")
+        self.assertEqual(ocre_image.Registry("docker.io", "a", False, ("a", "b")).url, "https://registry-1.docker.io")
+
+        # A registry without encryption, on an address where it is expected
+        registry = self.start()
+        with unittest.mock.patch.object(ocre_image, "is_local", return_value=False):
+            other = ocre_image.Registry(registry.host, "a", False, ("a", "b"))
+            with self.assertRaisesRegex(ocre_image.ImageError, "use --plain-http"):
+                other.request("HEAD", "/v2/")
+
+    def test_files(self):
+        """Files that are not from ocre-image, or are damaged"""
+        path = self.make("hello:1.0")
+        self.fails("has no registry. Give the full name after the file, such as ghcr.io/user/hello:1.0", "push", path)
+        self.fails("The image has the digest", "push", path, "127.0.0.1:1/a@sha256:" + "0" * 64)
+        self.fails("is not a tar file", "push", self.wasm)
+        self.fails("No such file", "push", str(self.directory / "none"))
+
+        files = Image(pathlib.Path(path).read_bytes()).files
+        index = json.loads(files["index.json"])
+        layer = max((name for name in files), key=lambda name: len(files[name]))
+
+        def change(message, *names, **changes):
+            new = {name: content for name, content in {**files, **changes.get("files", {})}.items()
+                   if name not in changes.get("without", ())}
+            data = ocre_image.tar((name, content, 0o644) for name, content in new.items())
+            self.fails(message, "push", self.write("changed.tar", data), *names)
+
+        change("has no index.json", without=["index.json"])
+        change("is not in the file", "127.0.0.1:1/a", without=[layer])
+        change("is damaged", files={layer: b"other"})
+        change("is not a valid image", files={"index.json": b"{"})
+        change("is not a valid image", files={"index.json": b"[]"})
+        change("is not a valid image", files={"index.json": b'{"manifests":[{}]}'})
+        change("is not a valid image", files={"index.json": b"[" * 100000})
+        change("has 2 images", "127.0.0.1:1/a", files={"index.json": json.dumps(
+            {"manifests": index["manifests"] * 2}).encode()})
+        for annotations in (None, {}, {"org.opencontainers.image.ref.name": "1.0"},
+                            {"io.containerd.image.name": "Hello"}, {"io.containerd.image.name": 5}):
+            index["manifests"][0]["annotations"] = annotations
+            change("has no name", files={"index.json": json.dumps(index).encode()})
+
+        # Podman writes the full name there
+        registry = self.start()
+        index["manifests"][0]["annotations"] = {"org.opencontainers.image.ref.name": f"{registry.host}/a/b:2"}
+        data = ocre_image.tar((name, content, 0o644) for name, content in {
+            **files, "index.json": json.dumps(index).encode()}.items())
+        self.push(self.write("podman.tar", data))
+        self.assertIn("a/b:2", registry.manifests)
+
+
+class Serve(Test):
+    def start(self, *arguments):
+        """Returns the addresses in the commands that it prints"""
+        process = subprocess.Popen([sys.executable, str(PROGRAM), "serve", "--address", "127.0.0.1", "--port", "0",
+                                    *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+        def stop():
+            process.terminate()
+            process.communicate()
+
+        self.addCleanup(stop)
+        return process
+
+    def get(self, url, method="GET"):
+        try:
+            with urllib.request.urlopen(urllib.request.Request("http://" + url, method=method), timeout=60) as answer:
+                return answer.status, answer.headers, answer.read()
+        except urllib.error.HTTPError as answer:
+            with answer:
+                return answer.code, answer.headers, answer.read()
+
+    def test_serve(self):
+        paths = [str(self.directory / name) for name in ("a.tar", "b.tar", "c.tar")]
+        self.build("-t", "ghcr.io/user/hello:1.0", "-o", paths[0], "--platform", "wasip1/wasm", "--platform",
+                   "wasip1/arm=" + self.aot, self.wasm)
+        self.build("-t", "ghcr.io/user/hello:2.0", "-o", paths[1], self.wasm)
+        self.build("-t", "local", "-o", paths[2], self.wasm)
+        process = self.start(*paths)
+        lines = [process.stdout.readline() for _ in range(3)]
+        names = [re.fullmatch(r"ocre pull --plain-http (127\.0\.0\.1:\d+)/(\S+)\n", line).groups() for line in lines]
+        host = names[0][0]
+        self.assertEqual([name for _, name in names], ["user/hello:1.0", "user/hello:2.0", "local:latest"])
+
+        status, _, content = self.get(f"{host}/v2/")
+        self.assertEqual((status, content), (200, b"{}"))
+        self.assertEqual(json.loads(self.get(f"{host}/v2/user/hello/tags/list")[2]),
+                         {"name": "user/hello", "tags": ["1.0", "2.0"]})
+
+        # Everything that a client needs
+        image = Image(pathlib.Path(paths[0]).read_bytes())
+        waiting = [("1.0", image.top)]
+        while waiting:
+            name, item = waiting.pop()
+            document = image.blob(item)
+            is_manifest = "manifest" in item["mediaType"] or "index" in item["mediaType"]
+            url = f"{host}/v2/user/hello/{'manifests' if is_manifest else 'blobs'}/{name}"
+            status, headers, content = self.get(url)
+            self.assertEqual((status, content), (200, document))
+            self.assertEqual(headers["Docker-Content-Digest"], item["digest"])
+            self.assertEqual(headers["Content-Type"], item["mediaType"] if is_manifest else "application/octet-stream")
+            status, headers, content = self.get(url, "HEAD")
+            self.assertEqual((status, content, headers["Content-Length"]), (200, b"", str(len(document))))
+            if is_manifest:
+                document = json.loads(document)
+                waiting += [(child["digest"], child) for child in document.get("manifests", []) +
+                            document.get("layers", []) + ([document["config"]] if "config" in document else [])]
+
+        for path in ("", "v2/other/manifests/1.0", "v2/user/hello/manifests/3.0", "v2/user/hello/tags/x",
+                     "v2/user/hello/blobs/sha256:" + "0" * 64, "v2/user/hello/blobs/..%2f..%2fetc%2fpasswd",
+                     "v2/user/hello/referrers/" + image.top["digest"]):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(f"{host}/{path}")[0], 404)
+        self.assertEqual(self.get(f"{host}/v2/user/hello/blobs/uploads/", "POST")[0], 501)
+
+        # The port is used now
+        self.fails("Choose another one with --port", "serve", "--address", "127.0.0.1", "--port", host.split(":")[1],
+                   paths[0])
+
+    def test_errors(self):
+        path = str(self.directory / "a.tar")
+        other = str(self.directory / "b.tar")
+        self.build("-t", "ghcr.io/user/hello:1.0", "-o", path, self.wasm)
+        self.build("-t", "docker.io/user/hello:1.0", "-o", other, self.wasm, "x")
+        self.fails("Two images have the name user/hello:1.0", "serve", path, other)
+        files = Image(pathlib.Path(path).read_bytes()).files
+        files["index.json"] = b'{"manifests":[]}'
+        data = ocre_image.tar((name, content, 0o644) for name, content in files.items())
+        self.fails("have no names", "serve", self.write("c.tar", data))
+
+    def test_own_address(self):
+        self.assertRegex(ocre_image.own_address(), r"^\d+\.\d+\.\d+\.\d+$")
+
+
+class Main(Test):
+    def test_interrupted(self):
+        with unittest.mock.patch.object(ocre_image, "command_push", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ocre_image.main(["push", "x"]), 130)
+
+
+@unittest.skipUnless(shutil.which("cmake") and (WASI_SDK / "share/cmake/wasi-sdk.cmake").exists(),
+                     "it needs CMake and the WASI SDK")
+class CMake(Test):
+    def cmake(self, call):
+        (self.directory / "main.c").write_text("int main(void)\n{\n\treturn 0;\n}\n")
+        (self.directory / "CMakeLists.txt").write_text(
+            f"cmake_minimum_required(VERSION 3.20.0)\ninclude({TOOLS.parent}/ocre.cmake)\nproject(test)\n"
+            f"add_executable(hello.wasm main.c)\n{call}\n")
+        build = self.directory / "build"
+        shutil.rmtree(build, ignore_errors=True)
+        environment = {**self.environment, "WASI_SDK_PATH": str(WASI_SDK)}
+        for command in (["cmake", "-S", str(self.directory), "-B", str(build)], ["cmake", "--build", str(build)]):
+            result = subprocess.run(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if result.returncode:
+                return result.stdout.decode()
+        return build
+
+    def test_all(self):
+        build = self.cmake('ocre_image(TARGET hello.wasm NAME ghcr.io/user/hello:1.0 NEEDS "led:/dev/led=pin,out" '
+                           '"net:/dev/network=network,about=a b" ENV "A=b c" OPTIONS --version 1.0 '
+                           'CMD --port 80 NAME x)')
+        self.assertIsInstance(build, pathlib.Path, build)
+        image = Image((build / "hello.tar").read_bytes())
+        self.assertEqual(image.top["annotations"]["io.containerd.image.name"], "ghcr.io/user/hello:1.0")
+        config = image.config["config"]
+        self.assertEqual(config["Entrypoint"], ["/hello.wasm"])
+        self.assertEqual(config["Cmd"], ["--port", "80", "NAME", "x"])
+        self.assertEqual(config["Env"], ["A=b c"])
+        self.assertEqual(config["Labels"], {
+            "org.opencontainers.image.version": "1.0", "org.project-ocre.need.led": "/dev/led=pin,out",
+            "org.project-ocre.need.net": "/dev/network=network,about=a b"})
+        # It is made again if the program changes, and only then
+        before = (build / "hello.tar").stat().st_mtime_ns
+        subprocess.run(["cmake", "--build", str(build)], check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual((build / "hello.tar").stat().st_mtime_ns, before)
+        (self.directory / "main.c").write_text("int main(void)\n{\n\treturn 1;\n}\n")
+        subprocess.run(["cmake", "--build", str(build)], check=True, stdout=subprocess.DEVNULL)
+        self.assertNotEqual(Image((build / "hello.tar").read_bytes()).top["digest"], image.top["digest"])
+
+    def test_output(self):
+        build = self.cmake("ocre_image(TARGET hello.wasm NAME hello OUTPUT other.tar)")
+        self.assertIsInstance(build, pathlib.Path, build)
+        self.assertEqual(Image((build / "other.tar").read_bytes()).config["config"],
+                         {"Entrypoint": ["/hello.wasm"], "WorkingDir": "/"})
+
+    def test_errors(self):
+        self.assertIn("needs TARGET and NAME", self.cmake("ocre_image(NAME hello)"))
+        self.assertIn("does not know 'NEED;x'", self.cmake("ocre_image(TARGET hello.wasm NEED x NAME hello)"))
+        self.assertIn("The protocols are", self.cmake("ocre_image(TARGET hello.wasm NAME hello NEEDS a:/a=gpio)"))
+
+
+if __name__ == "__main__":
+    unittest.main()
