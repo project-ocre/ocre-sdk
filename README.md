@@ -214,7 +214,7 @@ tools/ocre-image push -u user --password-stdin hello.tar ghcr.io/user/hello:late
 tools/ocre-image serve hello.tar
 ```
 
-This is a small registry in this computer, for the boards in the same network. It prints the command to type on the board, such as `ocre pull --plain-http 192.168.1.2:5000/user/hello:1.0`. It has no encryption and no password, so everybody in the network can download the image while it runs. Nobody can change anything. `--port` changes the port.
+This is a small registry in this computer, for the boards in the same network. It prints the command to type on the board, such as `ocre pull --plain-http 192.168.1.2:5000/user/hello:1.0`. It has no encryption and no password, so everybody in the network can download the image while it runs. Nobody can change anything. `--port` changes the port. Docker can pull from it too, but says `server gave HTTP response to HTTPS client` if the address is not in `insecure-registries` of its `daemon.json`.
 
 ### Tests of ocre-image
 
