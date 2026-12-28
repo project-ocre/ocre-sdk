@@ -2,7 +2,7 @@
 
 The Ocre SDK has libraries and examples for containers of Ocre, which are programs in C that compile to WebAssembly.
 
-A container does not need functions of Ocre. It uses the ones of its C library, and gets timers, pins, messages and connections as [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/README.md). The [libraries](#libraries) are for programs that were written for something else.
+A container does not need functions of Ocre. It uses the ones of its C library, and gets timers, pins, messages and connections as [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md). The [libraries](#libraries) are for programs that were written for something else.
 
 All examples are designed to be built using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and executed inside the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), a lightweight WASI-compatible runtime tailored for embedded-style workloads.
 
@@ -43,7 +43,7 @@ All examples are designed to compile to .wasm using [wasi-sdk](https://github.co
 CMake looks for it in this order:
 
 1. `WASI_SDK_PATH`, given with `cmake -DWASI_SDK_PATH=/path/to/wasi-sdk ..` or as an environment variable
-2. `/opt/wasi-sdk`, where the [devcontainers](https://github.com/project-ocre/ocre-runtime/blob/main/docs/Devcontainers.md) of Ocre have it
+2. `/opt/wasi-sdk`, where the [devcontainers](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/Devcontainers.md) of Ocre have it
 3. Otherwise, it downloads version 29, about 120 MB, to the directory `.wasi-sdk` of this repository, and checks it. This only happens once, on Linux and macOS, with an x86 or Arm processor of 64 bits.
 
 ### Build Instructions
@@ -75,7 +75,7 @@ Example:
 ocre run hello-world.wasm
 ```
 
-The image has to be in the directory `images` of the [working directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/StateInformation.md) of Ocre.
+The image has to be in the directory `images` of the [working directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md) of Ocre.
 
 ## Example Categories
 ### Generic Samples
@@ -104,7 +104,7 @@ target_link_libraries(my-image.wasm
 )
 ```
 
-It uses the [driver `timerfd`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/timerfd.md) of Ocre. Without this virtual file, `timerfd_create()` fails with `ENODEV`:
+It uses the [driver `timerfd`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timerfd.md) of Ocre. Without this virtual file, `timerfd_create()` fails with `ENODEV`:
 
 ```sh
 ocre run -D /dev/timerfd=timerfd my-image.wasm
@@ -156,7 +156,7 @@ ocre run -D /dev/timerfd=timerfd my-image.wasm
 This is different from other systems:
 
 - There is no `SIGEV_SIGNAL`, because WASI has no signals that interrupt a program. `timer_create()` fails with `ENOTSUP`, also with `NULL` instead of the `struct sigevent`, which means the same. `alarm()` and `setitimer()` do not exist.
-- One thread calls the functions of all the timers, one after the other. If a function is slow, the others wait, and `timer_getoverrun()` tells how many times were missed. It is one of the [threads](https://github.com/project-ocre/ocre-runtime/blob/main/docs/WritingContainers.md) that a container can have. `sigev_notify_attributes` is ignored.
+- One thread calls the functions of all the timers, one after the other. If a function is slow, the others wait, and `timer_getoverrun()` tells how many times were missed. It is one of the [threads](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md) that a container can have. `sigev_notify_attributes` is ignored.
 - Without `OCRE_THREADS`, only `SIGEV_NONE` works: the program asks with `timer_gettime()` how much time is left.
 - There can be 32 timers. The only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
 
@@ -232,7 +232,7 @@ target_link_libraries(my-image.wasm
 
 ### ocre_api
 
-Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/FromOcreApi.md) has a replacement for each function.
+Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/FromOcreApi.md) has a replacement for each function.
 
 Instead of `-k ocre:api`, give the container the virtual files that it needs. They are always in the same places:
 
@@ -258,7 +258,7 @@ And if it also waits for the button, with the port 2 and the pin 13:
 ocre run -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image.wasm
 ```
 
-This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/gpio.md) with the files `value` and `edge`.
+This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/gpio.md) with the files `value` and `edge`.
 
 If a file is missing, the library writes its path to the standard error.
 
@@ -268,7 +268,7 @@ This is different from before:
 - `1` means high for a pin that is given by `port` and `pin`. With `name`, it means on, as for all the virtual files. For an old program that turns on the LED with `0`, use `port` and `pin` also for `/dev/gpio/led0`.
 - An event of a pin that was configured by its name does not say which one it is.
 - To publish a message is not an error if nobody has subscribed.
-- The names of the topics have other [rules](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/drivers/messages.md#options). So the library writes a `/` as `.`, and other characters that are not allowed, such as capital letters, as `_` and two hexadecimal digits. The result has at most 64 characters.
+- The names of the topics have other [rules](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/messages.md#options). So the library writes a `/` as `.`, and other characters that are not allowed, such as capital letters, as `_` and two hexadecimal digits. The result has at most 64 characters.
 - The first line of a message is the content type. A program that does not use this library has to do the same. Together, they have at most 1024 bytes.
 - `uname()` is the one of the C library, and knows nothing about the board.
 

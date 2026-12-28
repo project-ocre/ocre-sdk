@@ -1,6 +1,6 @@
 # Samples for virtual files
 
-These programs only use the C library. What they need are [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/vfs/README.md), and the command that creates the container says what is behind each one. So the same image works on every board, and on Linux.
+These programs only use the C library. What they need are [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md), and the command that creates the container says what is behind each one. So the same image works on every board, and on Linux.
 
 ## blink
 
