@@ -5,7 +5,6 @@ project(ocre-sdk LANGUAGES NONE)
 set(CMAKE_VERBOSE_MAKEFILE TRUE)
 
 include(ExternalProject)
-include(${CMAKE_CURRENT_LIST_DIR}/network.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/wasi_sdk.cmake)
 
 make_directory(${CMAKE_CURRENT_BINARY_DIR}/dist)
@@ -22,8 +21,7 @@ function(ocre_sample directory)
 
     ExternalProject_Add(${name}
         SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/${directory}
-        CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWAMR_ROOT:STRING=${WAMR_ROOT}"
-            "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
+        CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
         INSTALL_COMMAND cp ${image}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
     )
 endfunction()
@@ -31,30 +29,25 @@ endfunction()
 ocre_sample(generic/big-sample)
 ocre_sample(generic/blinky)
 ocre_sample(generic/blinky-board-generic)
+ocre_sample(generic/echo-server)
 ocre_sample(generic/filesystem)
 ocre_sample(generic/filesystem-full)
 ocre_sample(generic/hello-world)
+ocre_sample(generic/log_mirror_forwarder syslog_webserver)
 ocre_sample(generic/messaging/publisher)
 ocre_sample(generic/messaging/subscriber)
 ocre_sample(generic/messaging/multipublisher-subscriber/publisher_inside)
 ocre_sample(generic/messaging/multipublisher-subscriber/publisher_outside)
 ocre_sample(generic/messaging/multipublisher-subscriber/subscriber_temp)
+ocre_sample(generic/modbus-client)
 ocre_sample(generic/shared-filesystem/shared-filesystem-reader)
 ocre_sample(generic/shared-filesystem/shared-filesystem-writer)
 ocre_sample(generic/virtual-files/blink)
 ocre_sample(generic/virtual-files/button)
 ocre_sample(generic/virtual-files/temperature-sensor)
 ocre_sample(generic/virtual-files/temperature-display)
-
-if(OCRE_NO_NETWORK)
-    message(NOTICE "The samples with a network are not built: echo-server, log_mirror_forwarder, modbus-client, webserver and webserver-complex. ${OCRE_NO_NETWORK}")
-else()
-    ocre_sample(generic/echo-server)
-    ocre_sample(generic/log_mirror_forwarder syslog_webserver)
-    ocre_sample(generic/modbus-client)
-    ocre_sample(generic/webserver)
-    ocre_sample(generic/webserver-complex)
-endif()
+ocre_sample(generic/webserver)
+ocre_sample(generic/webserver-complex)
 
 # test images
 

@@ -6,7 +6,7 @@ set(CMAKE_VERBOSE_MAKEFILE TRUE)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../network.cmake)
 
-# The functions for the network, if they are there
+# The functions of the runtime engine for sockets, if they are there. Only UDP needs them.
 if(OCRE_SOCKET_DIR)
     add_library(socket_wasi_ext STATIC ${OCRE_SOCKET_DIR}/src/wasi/wasi_socket_ext.c)
     target_include_directories(socket_wasi_ext PUBLIC ${OCRE_SOCKET_DIR}/inc)

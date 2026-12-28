@@ -29,19 +29,19 @@ target device.
     ```
 
 ## Container Setup
-1. Make sure directories exist in the root dir of where the runtime exists:
-    - `ocre/cfs/log`
-    - `ocre/cfs/web`
-2. Copy `index.html` from repository into `ocre/cfs/web/index.html` (we do not yet have
-   the ability to send down files alongside the application to an end device, so this step
-   is unfortunately manual)
-3. Mirror syslog to the log directory:
+The container needs two directories, which are in `fs` here: `fs/web` has the webpage, and `fs/log` the log.
+
+1. Mirror syslog to the log directory:
     ```bash
-    sudo journalctl -f -o short-iso > ocre/cfs/log/syslog
+    sudo journalctl -f -o short-iso > fs/log/syslog
     ```
-4. Deploy the container
-5. Open webpage at port 8000
-6. Connect to MQTT broker in web interface using IP and port
+2. Copy `syslog_webserver.wasm` to the directory `images` of the working directory of Ocre, and create the container. `run.sh` does the same:
+    ```bash
+    ocre run --rm -D /dev/network=net -v "$PWD/fs/log:/log" -v "$PWD/fs/web:/web" syslog_webserver.wasm
+    ```
+3. Open webpage at port 8000
+4. Connect to MQTT broker in web interface using IP and port. A name does not work, because Mongoose looks it up with
+   UDP, which the library for sockets does not have.
 
 ## Test
 (Optional) Subscribe to MQTT:

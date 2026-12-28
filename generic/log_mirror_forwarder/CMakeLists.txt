@@ -6,8 +6,6 @@ add_subdirectory(../../ocre-sdk ocre-sdk)
 
 project(syslog_webserver)
 
-ocre_need_network()
-
 set(CMAKE_BUILD_TYPE Release)
 
 add_executable(syslog_webserver.wasm
@@ -26,5 +24,5 @@ target_link_options(syslog_webserver.wasm
 )
 
 target_link_libraries(syslog_webserver.wasm
-    socket_wasi_ext
+    ocre_socket
 )

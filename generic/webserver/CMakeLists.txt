@@ -6,8 +6,6 @@ add_subdirectory(../../ocre-sdk ocre-sdk)
 
 project(webserver)
 
-ocre_need_network()
-
 set(CMAKE_BUILD_TYPE Release)
 
 add_executable(webserver.wasm
@@ -28,5 +26,5 @@ target_link_options(webserver.wasm
 )
 
 target_link_libraries(webserver.wasm
-    socket_wasi_ext
+    ocre_socket
 )

@@ -61,15 +61,11 @@ To build all of them, do the same in the root of the repository. The images are 
 
 ### Samples with a network
 
-`echo-server`, `log_mirror_forwarder`, `modbus-client`, `webserver` and `webserver-complex` need two files with the functions for the network, such as `socket()`. They belong to the runtime engine of Ocre, and must be from the same version. So they are not in this repository.
-
-The archive of a release has them in `ocre-sdk/lib-socket`. In a clone of the repository, give the absolute path of the runtime engine, which is a submodule of [ocre-runtime](https://github.com/project-ocre/ocre-runtime):
+`echo-server`, `log_mirror_forwarder`, `modbus-client`, `webserver` and `webserver-complex` use the library for [sockets](#sockets). So the container needs a network:
 
 ```bash
-cmake -DWAMR_ROOT=/path/to/ocre-runtime/wasm-micro-runtime ..
+ocre run -D /dev/network=net webserver.wasm
 ```
-
-`WAMR_ROOT` can also be an environment variable. Without these files, everything else is built, and CMake says why these samples are not.
 
 ## Running with Ocre Runtime
 All compiled .wasm samples are compatible with the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), which provides a lightweight execution environment for WASI modules.
@@ -86,9 +82,10 @@ The image has to be in the directory `images` of the [working directory](https:/
 - [virtual-files](generic/virtual-files/README.md): blink, button, temperature-sensor, temperature-display. Start here: they show how a container uses timers, pins and messages with only its C library
 - blinky
 - hello-world
-- echo-server
+- echo-server, a server with the usual functions for sockets
 - filesystem, filesystem-full, shared-filesystem
-- webserver
+- webserver, webserver-complex
+- log_mirror_forwarder
 - messaging: publisher, subscriber, multipublisher-subscriber
 - modbus-client
 
@@ -231,7 +228,7 @@ target_link_libraries(my-image.wasm
 )
 ```
 
-`ocre_need_network()` explains what to do if the files are missing. The program has to include `wasi_socket_ext.h` after `sys/socket.h`, and the container needs the [capability `networking`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#network). An image can only use one of the two libraries.
+`ocre_need_network()` explains what to do if the files are missing. The program has to include `wasi_socket_ext.h` after `sys/socket.h`, and the container needs the [capability `networking`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#network). An image can only use one of the two libraries. No sample needs this one.
 
 ### ocre_api
 
