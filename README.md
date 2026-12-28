@@ -9,6 +9,7 @@ All examples are designed to be built using [wasi-sdk](https://github.com/WebAss
 ## Repository Structure
 ```
   ├── ocre-sdk                  # Libraries: headers + sources
+  ├── tools                     # ocre-image, which makes OCI images
   ├── generic                   # Platform-independent examples
   │   ├── blinky, echo-server, filesystem, etc. 
   │   └── build folders per sample 
@@ -76,6 +77,152 @@ ocre run hello-world.wasm
 ```
 
 The image has to be in the directory `images` of the [working directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md) of Ocre.
+
+## OCI images
+
+An image for Ocre is a normal [OCI image](https://github.com/opencontainers/image-spec), as the ones of Docker and Podman. `tools/ocre-image` makes one from a `.wasm` file. It only needs Python 3.8 or newer: no Docker, no account and no other packages. `ocre-image build --help` shows all the options.
+
+```bash
+tools/ocre-image build -t hello:1.0 -o hello.tar hello.wasm
+ocre load hello.tar
+ocre run --rm hello:1.0
+```
+
+What comes after the file are the arguments of the program, if `ocre run` gives none:
+
+```bash
+tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
+  --need server:/dev/server=connection,about="Where to send the values" \
+  --need led:/dev/led=pin,out,optional \
+  --env MODE=auto --version 1.0 --license Apache-2.0 \
+  hello.wasm --interval 10
+```
+
+| Option | What it does |
+|--------|--------------|
+| `-t NAME` | The name: `ghcr.io/user/hello:1.0`, or `hello:1.0` for an image that only stays on this computer. Docker only finds an image with a full name |
+| `-o FILE` | The tar file. Without it, the standard output |
+| `--need NAME:NEED` | Something that the container [needs](#needs) |
+| `--capability NAME` | A capability that it needs, such as `filesystem`. Add `,optional` if it also works without |
+| `--memory SIZE` | The memory that it needs, such as `512K` or `2M` |
+| `--runtime ENGINE/INTERFACE` | The only runtime engine that can run it. Normally, Ocre chooses one |
+| `--env NAME=VALUE` | An environment variable. `ocre run -e` replaces it |
+| `--volume PATH` | A directory where the program writes |
+| `--expose PORT` | A port where it is a server. This is only information |
+| `--version`, `--license`, `--source`, `--description` | Information for people and registries |
+| `--label NAME=VALUE` | Any other information |
+| `--platform PLATFORM[=FILE]` | Several [platforms](#platforms) |
+| `--compression gzip` | A smaller file. But a board needs 41 KB more memory to load it, so the default is `none` |
+| `--artifact` | A [Wasm OCI Artifact](https://tag-runtime.cncf.io/wgs/wasm/deliverables/wasm-oci-artifact/) instead. It has no place for arguments, needs and other settings |
+| `--from FILE.toml` | [Options from a file](#options-from-a-file) |
+
+The same options and files always give the same bytes, so also the same digest. Only with `--compression gzip`, it also depends on the version of zlib. The time in the image is 1970, or the one in the environment variable `SOURCE_DATE_EPOCH`, in seconds.
+
+### Needs
+
+An image says what its container needs, and `ocre run` tells the user what is missing. Each need has a name, which only has to be different from the others:
+
+| Need | Meaning |
+|------|---------|
+| `PATH=PROTOCOL` | A virtual file, with what the program can do with it, and not with the name of a driver. So the user can choose the driver |
+| `env=NAME` | An environment variable that the user has to set |
+
+After it, there can be:
+
+- the words of the protocol, such as `out` for `pin`
+- `optional`: without it, the container cannot be created if this is missing
+- `about=TEXT`: an explanation for the user
+
+These are the protocols:
+
+| Protocol | Words |
+|----------|-------|
+| `connection` | `ro`, `wo`, `half-close` |
+| `server` | `half-close` |
+| `packets`, `packet-server` | |
+| `network` | `connect`, `listen` |
+| `topic`, `topics` | `ro`, `wo`, `lost` |
+| `pin` | `in`, `out`, `edge` |
+| `registers` | `width=1`, `width=2`, `width=4` |
+| `timer`, `timerfd`, `random`, `null` | |
+| `file`, `directory`, `device` | `ro` |
+
+If an application has its own driver, its protocol has a prefix with a dot, such as `com.example.camera`. A `\` before a comma makes it a part of the text, as for `ocre run -D`.
+
+### Platforms
+
+By default, the platform is `wasip1/wasm`. If the program needs the instructions of `lime1`, use `--platform wasip1/wasm/lime1`.
+
+An image can also have files that are compiled for a processor (AOT). Ocre then chooses the right one. Only the first platform here uses `hello.wasm`, which is also the name of the program in all of them:
+
+```bash
+tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
+  --platform wasip1/wasm --platform wasip1/arm/v8m=hello.aot hello.wasm
+```
+
+### Options from a file
+
+The file has the long names of the options, and needs Python 3.11. `program` is the `.wasm` file, and `arguments` are the ones of the program. Paths start in the directory of this file. An option in the command line replaces the one in the file. The ones that are possible more than once are added:
+
+```toml
+tag = "ghcr.io/user/hello:1.0"
+program = "hello.wasm"
+arguments = ["--interval", "10"]
+need = ["led:/dev/led=pin,out,optional"]
+env = ["MODE=auto"]
+```
+
+```bash
+tools/ocre-image build --from hello.toml -o hello.tar
+```
+
+### With CMake
+
+`ocre.cmake` has a function that does the same. It adds `hello.tar` to the build:
+
+```cmake
+add_executable(hello.wasm main.c)
+
+ocre_image(TARGET hello.wasm NAME ghcr.io/user/hello:1.0
+    NEEDS "led:/dev/led=pin,out,optional"
+    ENV "MODE=auto"
+    OPTIONS --version 1.0
+    CMD --interval 10
+)
+```
+
+`OPTIONS` can have any other option of `ocre-image build`. `CMD` is the last one, and everything after it is for the program. `OUTPUT` changes the name of the file.
+
+### Upload it to a registry
+
+```bash
+docker login ghcr.io
+tools/ocre-image push hello.tar
+```
+
+The registry is the one in the name of the image. To upload it with other names, write them after the file. The login is the one of `docker login` or `podman login`. Without both programs, give it with `-u USER --password-stdin`:
+
+```bash
+tools/ocre-image push -u user --password-stdin hello.tar ghcr.io/user/hello:latest < password.txt
+```
+
+`--plain-http` is for a registry without encryption. It also accepts the files of Docker, Podman and skopeo in the OCI format.
+
+### Try it on a board, without a registry
+
+```bash
+tools/ocre-image serve hello.tar
+```
+
+This is a small registry in this computer, for the boards in the same network. It prints the command to type on the board, such as `ocre pull --plain-http 192.168.1.2:5000/user/hello:1.0`. It has no encryption and no password, so everybody in the network can download the image while it runs. Nobody can change anything. `--port` changes the port.
+
+### Tests of ocre-image
+
+```bash
+python3 tools/test_ocre_image.py
+```
+
+They need no internet. `tools/needs.txt` and `tools/references.txt` have cases for the needs and the names of images. The unit tests of Ocre use the same files.
 
 ## Example Categories
 ### Generic Samples

@@ -2,6 +2,7 @@
 # has threads, set OCRE_THREADS before.
 
 include(${CMAKE_CURRENT_LIST_DIR}/wasi_sdk.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/ocre_image.cmake)
 
 if(OCRE_THREADS)
     set(CMAKE_TOOLCHAIN_FILE ${WASI_SDK_PATH}/share/cmake/wasi-sdk-pthread.cmake)

@@ -34,6 +34,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Test ocre-image
+        run: python3 -B tools/test_ocre_image.py -v
+
       # A clone of only this repository
       - name: Build
         run: |
