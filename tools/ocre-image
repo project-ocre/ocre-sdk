@@ -11,6 +11,7 @@ import base64
 import datetime
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -585,7 +586,126 @@ def build(options):
     layout.images = [image]
     if experimental:
         notes.append(f"These protocols are experimental, and can change in a later Ocre: {', '.join(experimental)}")
-    return layout.to_bytes(), image["digest"], notes
+    return layout, image["digest"], notes
+
+
+# The storage of Ocre, for a firmware that already has images. Ocre reads these files, so they are what "ocre load"
+# writes. Check "Images" in docs/how-it-works/StateInformation.md of Ocre.
+
+def find_program(config, layers):
+    """The path of the program, and where it is: the layer, and the place in its tar file"""
+    words = config.get("Entrypoint") or config.get("Cmd") or [""]
+    path = clean_path(words[0] if words[0].startswith("/") else f"{config.get('WorkingDir') or ''}/{words[0]}")[1:]
+    # The highest layer has the last word, also if it deletes the file or replaces one of its directories
+    parts = path.split("/")
+    for index in reversed(range(len(layers))):
+        with tarfile.open(fileobj=io.BytesIO(layers[index])) as archive:
+            members = {os.path.normpath(member.name).lstrip("/"): member for member in archive}
+        member = members.get(path)
+        if member and member.isreg():
+            return path, index, member
+        above = ["/".join(parts[:count]) for count in range(1, len(parts) + 1)]
+        hidden = [os.path.join(os.path.dirname(name), ".wh." + os.path.basename(name)) for name in above]
+        hidden += [os.path.join(os.path.dirname(name), ".wh..wh..opq") for name in above]
+        if member or any(name in members for name in hidden) or \
+                any(name in members and not members[name].isdir() for name in above):
+            break
+    raise ImageError(f"The image has no file '/{printable(path)}'")
+
+
+def describe(config, layers):
+    """What Ocre needs to know to start the program, as in struct ocre_oci_info"""
+    settings = config.get("config") or {}
+    program, index, member = find_program(settings, layers)
+    digests = [digest_of(layer).partition(":")[2] for layer in layers]
+    labels = settings.get("Labels") or {}
+    fields = [("platform", "/".join(config[field] for field in ("os", "architecture", "variant") if config.get(field)))]
+    fields += [("created", config["created"])] if config.get("created") else []
+    fields += [(field, labels[OCRE + field]) for field in ("runtime", "aot") if OCRE + field in labels]
+    fields += [("workdir", settings["WorkingDir"])] if settings.get("WorkingDir") else []
+    fields += [("program", program), ("program_layer", digests[index]), ("program_offset", member.offset_data),
+               ("program_size", member.size), ("size", sum(map(len, layers)))]
+    fields += [("layer", digest) for digest in digests]
+    for field, key in (("entrypoint", "Entrypoint"), ("cmd", "Cmd"), ("env", "Env"), ("volume", "Volumes"),
+                       ("port", "ExposedPorts")):
+        fields += [(field, value) for value in settings.get(key) or []]
+    # An empty need has only removed the one of the image below
+    fields += [("need", f"{key[len(NEED):]}={value}") for key, value in labels.items()
+               if key.startswith(NEED) and value]
+    fields += [("label", f"{key}={value}") for key, value in labels.items()
+               if not key.startswith(NEED) and key not in (OCRE + "runtime", OCRE + "aot")]
+    return b"".join(f"{field}={value}\0".encode() for field, value in fields)
+
+
+def replace_file(path, data):
+    with open(path + ".new", "wb") as file:
+        file.write(data)
+    os.replace(path + ".new", path)
+
+
+def store(layout, image, name, directory, platform="wasip1/wasm"):
+    digest = image["digest"]
+    files = {}
+    if image["mediaType"] != MANIFEST and "manifests" in json.loads(layout.blobs[digest]):
+        files["index"] = layout.blobs[digest]
+        images = [entry for entry in json.loads(files["index"])["manifests"] if platform == "/".join(
+            entry.get("platform", {}).get(field) or "" for field in ("os", "architecture", "variant")).rstrip("/")]
+        if not images:
+            raise ImageError(f"{name} has no program for the platform {platform}. Use --platform")
+        image = images[0]
+    try:
+        files["manifest"] = layout.blobs[image["digest"]]
+        manifest = json.loads(files["manifest"])
+        if manifest["config"]["mediaType"] == WASM_CONFIG:
+            raise ImageError(f"{name} is a Wasm OCI Artifact. Ocre can load it, but it cannot be stored here")
+        files["config"] = layout.blobs[manifest["config"]["digest"]]
+        layers = [layout.blobs[layer["digest"]] for layer in manifest["layers"]]
+        for index, layer in enumerate(manifest["layers"]):
+            if layer["mediaType"].endswith("gzip"):
+                layers[index] = zlib.decompress(layers[index], zlib.MAX_WBITS | 16)
+            elif not layer["mediaType"].endswith(".tar"):
+                raise ImageError(f"{name} has a layer with the type {printable(layer['mediaType'])}")
+        config = json.loads(files["config"])
+        if [digest_of(layer) for layer in layers] != config["rootfs"]["diff_ids"]:
+            raise ImageError(f"{name} is damaged: a layer is another one than its settings say")
+        files["info"] = describe(config, layers)
+    except (KeyError, TypeError, AttributeError, ValueError, zlib.error, tarfile.TarError):
+        raise ImageError(f"{name} is not a valid image") from None
+
+    target = os.path.join(directory, digest.replace(":", "-"))
+    os.makedirs(target, exist_ok=True)
+    os.makedirs(os.path.join(directory, "layers"), exist_ok=True)
+    for layer in layers:
+        replace_file(os.path.join(directory, "layers", digest_of(layer).partition(":")[2]), layer)
+    for file, data in files.items():
+        replace_file(os.path.join(target, file), data)
+
+    # A build can store several images at the same time, and all their names are in the same file. Windows does not have
+    # this module.
+    import fcntl
+    lock = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = os.path.join(directory, "names")
+        lines = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as file:
+                lines = [line for line in file if line.partition("=")[0] != name]
+        replace_file(path, "".join([*lines, f"{name}={digest}\n"]).encode())
+    finally:
+        os.close(lock)
+
+
+def command_store(options):
+    for path in options.files:
+        layout = Layout.read(path)
+        for image in layout.images:
+            names = layout.names(image)
+            if not names:
+                raise ImageError(f"'{path}' has an image without a name")
+            name = format_reference(names[0])
+            store(layout, image, name, options.directory, options.platform)
+            print("Stored", name)
 
 
 def read_options(options):
@@ -630,16 +750,22 @@ def read_options(options):
 
 def command_build(options):
     read_options(options)
-    if options.output in (None, "-") and sys.stdout.isatty():
+    if options.output_storage and options.output is not None:
+        raise ImageError("-o and --output-storage cannot be used together")
+    to_stdout = options.output in (None, "-") and not options.output_storage
+    if to_stdout and sys.stdout.isatty():
         raise ImageError("The image cannot be written to a terminal. Use -o FILE")
-    data, digest, notes = build(options)
-    to_stdout = options.output in (None, "-")
-    if to_stdout:
-        sys.stdout.buffer.write(data)
+    layout, digest, notes = build(options)
+    if options.output_storage:
+        if options.artifact or options.compression == "gzip" or len(options.platform) > 1:
+            raise ImageError("--output-storage is not possible with several platforms, --artifact or --compression gzip")
+        store(layout, layout.images[0], format_reference(parse_reference(options.tag)), options.output_storage)
+    elif to_stdout:
+        sys.stdout.buffer.write(layout.to_bytes())
         sys.stdout.buffer.flush()
     else:
         with open(options.output, "wb") as file:
-            file.write(data)
+            file.write(layout.to_bytes())
     for note in notes:
         print("Note:", note, file=sys.stderr)
     print(digest, file=sys.stderr if to_stdout else sys.stdout)
@@ -936,6 +1062,8 @@ def create_parser():
 
     add(["-t", "--tag"], "NAME", "name of the image, such as ghcr.io/user/hello:1.0, or hello:1.0 without a registry")
     add(["-o", "--output"], "FILE", "the tar file to write. Without it, the standard output")
+    add(["--output-storage"], "DIR", "write the files of the image to the directory \"images\" of Ocre, for a firmware "
+        "that already has images, instead of a tar file")
     add(["-e", "--env"], "NAME=VALUE", "environment variable", many=True)
     add(["--need"], "NAME:NEED", "something that the container needs, such as led:/dev/led=pin,out,optional", many=True)
     add(["--capability"], "NAME", "capability that the container needs, such as filesystem", many=True)
@@ -958,7 +1086,17 @@ def create_parser():
                          help="the WebAssembly file, and arguments for the program")
     # The file describes the image, and not where it goes
     singles.remove("output")
+    singles.remove("output_storage")
     command.set_defaults(singles=singles + ["artifact"], lists=lists)
+
+    command = commands.add_parser(
+        "store", allow_abbrev=False, help="write images to a working directory of Ocre, for a firmware",
+        description="Writes the images of tar files to the directory \"images\" of Ocre, as 'ocre load' does. The builds "
+        "of the firmware use it.")
+    command.set_defaults(function=command_store)
+    command.add_argument("--platform", default="wasip1/wasm", help="for an image with several. By default wasip1/wasm")
+    command.add_argument("directory", metavar="DIR", help="the directory \"images\"")
+    command.add_argument("files", nargs="+", metavar="FILE", help="a file of 'ocre-image build', 'ocre save' or others")
 
     command = commands.add_parser(
         "push", allow_abbrev=False, help="upload an image to a registry",
