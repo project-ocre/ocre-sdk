@@ -342,6 +342,80 @@ class Build(Test):
             os.close(terminal)
             self.assertIn(b"cannot be written to a terminal", result.stderr)
 
+    def test_output_storage(self):
+        images = self.directory / "images"
+        options = ["--output-storage", str(images), "--env", "A=B", "--need", "led:/dev/led=pin", "--label", "x=y",
+                   self.wasm, "--port", "80"]
+        digest = self.build("-t", "hello", *options).stdout.decode().strip()
+        image = Image(self.build("-t", "hello", *options[2:]).stdout)
+        self.assertEqual(digest, image.top["digest"])
+        directory = images / digest.replace(":", "-")
+        layer = image.manifest["layers"][0]["digest"].partition(":")[2]
+        content = (images / "layers" / layer).read_bytes()
+        self.assertEqual(hashlib.sha256(content).hexdigest(), layer)
+        self.assertEqual("sha256:" + hashlib.sha256((directory / "manifest").read_bytes()).hexdigest(), digest)
+        self.assertEqual(json.loads((directory / "config").read_bytes()), image.config)
+
+        # Ocre has a test that compares all of it with what "ocre load" writes
+        info = (directory / "info").read_bytes().split(b"\0")
+        program = pathlib.Path(self.wasm).read_bytes()
+        self.assertEqual(content[512:512 + len(program)], program)
+        for line in (b"program_offset=512", b"program_size=%d" % len(program), b"size=%d" % len(content),
+                     b"cmd=80", b"env=A=B", b"need=led=/dev/led=pin", b"label=x=y"):
+            self.assertIn(line, info)
+
+        # The next one is added, and the same name replaces the old one
+        self.assertEqual((images / "names").read_text(), f"hello:latest={digest}\n")
+        other = self.build("-t", "ghcr.io/a/b:1", "--output-storage", str(images), self.wasm).stdout.decode().strip()
+        self.build("-t", "hello", "--output-storage", str(images), self.wasm)
+        self.assertEqual((images / "names").read_text(), f"ghcr.io/a/b:1={other}\nhello:latest={other}\n")
+        self.assertFalse([path for path in images.rglob("*") if path.name.endswith(".new")])
+
+        for more in (["--compression", "gzip"], ["--artifact"], ["--platform", "wasip1/wasm", "--platform",
+                                                                 "wasip1/arm=" + self.aot]):
+            self.fails("--output-storage is not possible with", "build", "-t", "a", "--output-storage", str(images),
+                       *more, self.wasm)
+        self.fails("cannot be used together", "build", "-t", "a", "--output-storage", str(images), "-o", "x", self.wasm)
+
+    def test_store(self):
+        tar, images = str(self.directory / "a.tar"), self.directory / "images"
+        platforms = ["--platform", "wasip1/wasm", "--platform", "wasip1/arm=" + self.aot]
+        self.build("-t", "hello", "-o", tar, "--compression", "gzip", *platforms, self.wasm)
+        for platform, program in (("wasip1/wasm", self.wasm), ("wasip1/arm", self.aot)):
+            result = self.run_tool("store", "--platform", platform, str(images), tar)
+            self.assertEqual(result.stdout, b"Stored hello:latest\n", result.stderr)
+            directory, = images.glob("sha256-*")
+            info = dict(line.split("=", 1) for line in (directory / "info").read_text().split("\0") if line)
+            self.assertEqual(info["platform"], platform)
+            offset, size = int(info["program_offset"]), int(info["program_size"])
+            content = (images / "layers" / info["program_layer"]).read_bytes()
+            self.assertEqual(content[offset:offset + size], pathlib.Path(program).read_bytes())
+            self.assertTrue((directory / "index").exists())
+        self.fails("no program for the platform wasip1/x", "store", "--platform", "wasip1/x", str(images), tar)
+        self.build("-t", "hello", "-o", tar, "--artifact", self.wasm)
+        self.fails("Artifact", "store", str(images), tar)
+        self.fails("not a tar file", "store", str(images), self.wasm)
+
+    def layered(self, *layers, config=None):
+        """An image with these layers, which are lists of names and contents. Returns what is wrong with it."""
+        packed = [ocre_image.tar((name, data, 0o644) for name, data in layer) for layer in layers]
+        try:
+            _, index, member = ocre_image.find_program(config or {"Entrypoint": ["/a/b.wasm"]}, packed)
+        except ocre_image.ImageError as error:
+            return str(error)
+        return packed[index][member.offset_data:member.offset_data + member.size]
+
+    def test_layers(self):
+        low, high = [("a/b.wasm", b"low")], [("./a/b.wasm", b"high")]
+        self.assertEqual(self.layered(low), b"low")
+        self.assertEqual(self.layered(low, high), b"high")
+        self.assertEqual(self.layered(low, [("other", b"")]), b"low")
+        self.assertEqual(self.layered(low, [("a/.wh.b.wasm", b"")], high), b"high")
+        self.assertEqual(self.layered(low, config={"WorkingDir": "/a", "Cmd": ["b.wasm"]}), b"low")
+        for deleted in ("a/.wh.b.wasm", ".wh.a", "a/.wh..wh..opq", ".wh..wh..opq", "a"):
+            self.assertIn("no file '/a/b.wasm'", self.layered(low, [(deleted, b"")]), deleted)
+        self.assertIn("no file", self.layered([("b", b"")]))
+
     def test_time(self):
         self.environment["SOURCE_DATE_EPOCH"] = "1798475337"
         self.assertEqual(self.image(self.wasm).config["created"], "2026-12-28T16:28:57Z")
