@@ -838,6 +838,13 @@ TEST test_names(const char *own_name)
 
     CHECK(lookup(NULL, NULL, AF_INET, 0, &list) == EAI_NONAME);
     CHECK(lookup("example.com", "80", AF_INET, AI_NUMERICHOST, &list) == EAI_NONAME);
+    CHECK(lookup("localhost", "80", AF_INET, AI_NUMERICHOST, &list) == EAI_NONAME);
+
+    /* The number of the interface has 32 bits */
+    CHECK(!lookup("fe80::1%4294967295", "80", AF_INET6, AI_NUMERICHOST, &list));
+    CHECK(((struct sockaddr_in6 *)list->ai_addr)->sin6_scope_id == UINT32_MAX);
+    freeaddrinfo(list);
+    CHECK(lookup("fe80::1%4294967296", "80", AF_INET6, AI_NUMERICHOST, &list) == EAI_NONAME);
     CHECK(lookup("127.0.0.1", "http", AF_INET, AI_NUMERICSERV, &list) == EAI_NONAME ||
           lookup("127.0.0.1", "http", AF_INET, AI_NUMERICSERV, &list) == EAI_SERVICE);
     CHECK(lookup("127.0.0.1", "no-such-service", AF_INET, 0, &list) == EAI_SERVICE);
