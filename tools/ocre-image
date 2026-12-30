@@ -11,6 +11,7 @@ import base64
 import datetime
 import gzip
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -59,6 +60,9 @@ MAX_FILES_OF_BOARD = 256
 # Of a name in a tar header without extensions
 MAX_FILE_NAME = 100
 MAX_PREFIX = 155
+
+# Of an answer of a registry that is no file
+MAX_ANSWER = 1024 * 1024
 
 # What a document of somebody else can cause, if it is not as expected
 WRONG_DOCUMENT = (ValueError, LookupError, TypeError, AttributeError, RecursionError)
@@ -1155,13 +1159,17 @@ def read_login(host, path):
     for file in files:
         if not file or not os.path.isfile(file):
             continue
+        no_password = (f"The login for {host} in '{file}' is an identity token, which ocre-image cannot use. Give a "
+                       "password with -u USER --password-stdin")
         try:
             with open(file, encoding="utf-8") as stream:
                 config = json.load(stream)
             for key in keys:
-                login = config.get("auths", {}).get(key, {}).get("auth")
-                if login:
-                    user, _, password = base64.b64decode(login, validate=True).decode().partition(":")
+                login = config.get("auths", {}).get(key, {})
+                if login.get("identitytoken"):
+                    raise ImageError(no_password)
+                if login.get("auth"):
+                    user, _, password = base64.b64decode(login["auth"], validate=True).decode().partition(":")
                     return user, password
                 # A program that keeps the passwords, which is the default of Docker Desktop
                 helper = config.get("credHelpers", {}).get(key) or (
@@ -1170,8 +1178,10 @@ def read_login(host, path):
                     result = subprocess.run([f"docker-credential-{helper}", "get"], input=key.encode(),
                                             stdout=subprocess.PIPE, check=True)
                     login = json.loads(result.stdout)
+                    if login["Username"] == "<token>":
+                        raise ImageError(no_password)
                     return login["Username"], login["Secret"]
-        except (ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+        except (*WRONG_DOCUMENT, subprocess.CalledProcessError) as error:
             raise ImageError(f"The login for {host} in '{file}' cannot be read: {type(error).__name__}") from None
     return None
 
@@ -1192,20 +1202,24 @@ class Registry:
         self.url = f"{'http' if self.plain_http else 'https'}://{server}"
         self.login = login or read_login(host, path)
         self.authorization = None
-        self.opener = urllib.request.build_opener(NoRedirection)
+        # A proxy cannot reach this computer, and would get the password without encryption
+        proxy = [urllib.request.ProxyHandler({})] if is_local(host) else []
+        self.opener = urllib.request.build_opener(NoRedirection, *proxy)
 
     def send(self, method, url, data=None, headers=None):
         """Returns the status, the headers and the content, also of an error"""
         # The server can give any address, also one of a file here
         if not url.startswith(("http:", "https:") if self.plain_http else "https:"):
-            raise ImageError(f"{self.host} wants to continue without encryption, at '{printable(url)}'")
+            # What is after the "?" can be secret
+            address = printable(url.partition("?")[0])
+            raise ImageError(f"{self.host} wants to continue without encryption, at '{address}'")
         request = urllib.request.Request(url, data, headers or {}, method=method)
         try:
             with self.opener.open(request, timeout=60) as answer:
-                return answer.status, answer.headers, answer.read()
+                return answer.status, answer.headers, answer.read(MAX_ANSWER)
         except urllib.error.HTTPError as answer:
             with answer:
-                return answer.code, answer.headers, answer.read()
+                return answer.code, answer.headers, answer.read(MAX_ANSWER)
         except urllib.error.URLError as error:
             hint = ""
             if "SSL" in str(error.reason) and "WRONG_VERSION_NUMBER" in str(error.reason):
@@ -1213,13 +1227,13 @@ class Registry:
             raise ImageError(f"Cannot connect to {self.host}: {error.reason}{hint}") from None
 
     def authorize(self, challenge):
-        """Do what the header WWW-Authenticate asks for"""
-        kind, _, rest = (challenge or "").partition(" ")
-        fields = dict(re.findall(r'(\w+)="([^"]*)"', rest))
+        """Do what the header WWW-Authenticate asks for. It can have several ways, and one that this does not know."""
+        parts = re.split(r"(?i)(?:^|,)\s*(basic|bearer)(?=[\s,]|$)", challenge)
+        ways = dict(zip(map(str.lower, parts[1::2]), parts[2::2]))
+        fields = {name.lower(): quoted or plain for name, quoted, plain in
+                  re.findall(r'(\w+)\s*=\s*(?:"([^"]*)"|([^\s",]+))', ways.get("bearer", ""))}
         basic = "Basic " + base64.b64encode(":".join(self.login).encode()).decode() if self.login else None
-        if kind.lower() == "basic" and basic:
-            self.authorization = basic
-        elif kind.lower() == "bearer" and "realm" in fields:
+        if "realm" in fields:
             query = {"scope": f"repository:{self.path}:pull,push"}
             if "service" in fields:
                 query["service"] = fields["service"]
@@ -1229,9 +1243,14 @@ class Registry:
                 raise ImageError(self.reason("The login failed", status, content))
             try:
                 answer = json.loads(content)
-                self.authorization = "Bearer " + (answer.get("token") or answer["access_token"])
-            except (ValueError, KeyError, TypeError, AttributeError):
+                token = answer.get("token") or answer["access_token"]
+                if not re.fullmatch(r"[!-~]+", token):
+                    raise ValueError
+            except WRONG_DOCUMENT:
                 raise ImageError(f"{self.host} gave no token") from None
+            self.authorization = "Bearer " + token
+        elif "basic" in ways and basic:
+            self.authorization = basic
         else:
             raise ImageError(f"{self.host} needs a login. Use 'docker login {self.host}' or 'podman login "
                              f"{self.host}', or give -u USER --password-stdin")
@@ -1246,13 +1265,13 @@ class Registry:
             status, answer, content = self.send(method, url, data, headers)
             if status != 401 or last or not url.startswith(self.url + "/"):
                 return status, answer, content
-            self.authorize(answer.get("WWW-Authenticate"))
+            self.authorize(", ".join(answer.get_all("WWW-Authenticate") or []))
 
     def reason(self, what, status, content):
         try:
             error = json.loads(content)["errors"][0]
-            text = f"{error.get('code', '')} {error.get('message', '')}".strip()
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            text = f"{error.get('code', '')} {error.get('message', '')}".strip()[:500]
+        except WRONG_DOCUMENT:
             text = ""
         return f"{what}: {self.host} answered {status}{': ' if text else ''}{printable(text)}"
 
@@ -1288,7 +1307,7 @@ class Registry:
             entries = index.get("manifests", [])
             if any(other["digest"] == entry["digest"] for other in entries):
                 return
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except WRONG_DOCUMENT:
             raise ImageError(f"{self.host} has a list of the signatures that is not valid: {tag}") from None
         self.push_manifest(tag, INDEX, to_json({**index, "schemaVersion": 2, "mediaType": INDEX,
                                                 "manifests": entries + [entry]}))
@@ -1296,10 +1315,16 @@ class Registry:
 
 def push(layout, image, reference, plain_http, login):
     registry = Registry(reference.host, reference.path, plain_http, login)
-    push_image(registry, layout, image, reference.tag)
-    for entry in layout.referrers_of(image["digest"]):
-        if not push_image(registry, layout, entry):
-            registry.add_to_list(image["digest"], entry)
+    try:
+        push_image(registry, layout, image, reference.tag)
+        for entry in layout.referrers_of(image["digest"]):
+            if not push_image(registry, layout, entry):
+                registry.add_to_list(image["digest"], entry)
+    except (http.client.HTTPException, ValueError, OverflowError) as error:
+        if isinstance(error, OSError):
+            raise
+        # Such as an address with a space. The text of the error could have a token.
+        raise ImageError(f"{reference.host} gave an answer that is not valid: {type(error).__name__}") from None
 
 
 def push_image(registry, layout, image, tag=None):
@@ -1325,7 +1350,8 @@ def command_push(options):
     if options.user or options.password_stdin:
         if not options.user or not options.password_stdin:
             raise ImageError("-u USER and --password-stdin are only possible together")
-        login = (options.user, sys.stdin.readline().rstrip("\r\n"))
+        password = os.fsdecode(sys.stdin.buffer.readline()).rstrip("\r\n")
+        login = (check_text("The user", options.user), check_text("The password", password))
 
     if names and len(layout.images) != 1:
         raise ImageError(f"'{options.file}' has {len(layout.images)} images. Other names are only possible for one")
@@ -1364,7 +1390,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(content)
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        path = self.path.partition("?")[0]
         repositories, blobs = self.server.repositories, self.server.blobs
         match = re.fullmatch(r"/v2/(.+)/(manifests|blobs|tags|referrers)/([^/]+)", path)
         if path in ("/v2", "/v2/"):
@@ -1389,6 +1415,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """Usually, the client has closed the connection"""
+        print(f"{client_address[0]}: {sys.exc_info()[1]}", file=sys.stderr)
+
+
 def create_server(paths, address, port):
     blobs, types, repositories, referrers = {}, {}, {}, {}
     for path in paths:
@@ -1407,9 +1439,10 @@ def create_server(paths, address, port):
     if not repositories:
         raise ImageError("The images have no names")
     try:
-        server = http.server.ThreadingHTTPServer((address, port), Handler)
-    except OSError as error:
-        raise ImageError(f"Cannot use the port {port}: {error.strerror}. Choose another one with --port") from None
+        server = Server((address, port), Handler)
+    except (OSError, OverflowError) as error:
+        reason = getattr(error, "strerror", "it is not from 0 to 65535")
+        raise ImageError(f"Cannot use the port {port}: {reason}. Choose another one with --port") from None
     server.blobs, server.types, server.repositories, server.referrers = blobs, types, repositories, referrers
     return server
 

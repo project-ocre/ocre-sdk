@@ -19,11 +19,14 @@ import os
 import pathlib
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -841,13 +844,15 @@ class Registry(http.server.ThreadingHTTPServer):
     """A registry in memory, which can also do what the real ones do: ask for a login, keep the files on another
     server, or fail"""
 
-    def __init__(self, login=None, storage=None, fail=None, referrers=False):
+    def __init__(self, login=None, storage=None, fail=None, referrers=False, challenge=None):
         super().__init__(("127.0.0.1", 0), RegistryHandler)
         self.login = login
         # It finds the signatures of an image by itself
         self.referrers = referrers
         self.storage = storage
         self.fail = fail or {}
+        # How it asks for a login. Each line is one header.
+        self.challenge = challenge
         self.blobs = {}
         self.manifests = {}
         self.requests = []
@@ -872,13 +877,19 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def answer(self, status, content=b"", **headers):
+        if isinstance(status, bytes):
+            # Exactly this
+            self.close_connection = True
+            return self.wfile.write(status)
         self.send_response(status)
-        for name, value in headers.items():
-            self.send_header(name.replace("_", "-"), value)
+        for name, values in headers.items():
+            for value in values if isinstance(values, list) else [values]:
+                self.send_header(name.replace("_", "-"), value)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(content)
+        return None
 
     def handle_request(self):
         server = self.server
@@ -901,6 +912,8 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
             return self.answer(201)
         if server.login == "bearer" and authorization != self.TOKEN:
             challenge = f'Bearer realm="http://{server.host}/token",service="test",scope="repository:x:pull"'
+            challenge = server.challenge.format(host=server.host) if server.challenge else challenge
+            challenge = challenge.split("\n")
             if authorization == "Bearer anonymous":
                 return self.answer(403, b'{"errors":[{"code":"DENIED","message":"not\\n allowed"}]}')
             return self.answer(401, WWW_Authenticate=challenge)
@@ -1085,6 +1098,80 @@ class Push(Test):
         registry.close()
         self.fails("Cannot connect", "push", self.make(f"{registry.host}/hello:1.0"))
 
+    def test_challenges(self):
+        """All the ways to write that it needs a login"""
+        self.environment["REGISTRY_AUTH_FILE"] = str(self.directory / "one.json")
+        for challenge in ("Bearer Realm=http://{host}/token, Service=test", 'bearer realm = "http://{host}/token"',
+                          'Negotiate\nBearer realm="http://{host}/token"', 'Negotiate, Bearer realm="http://{host}/token"',
+                          'Basic realm="a, b", Bearer realm="http://{host}/token",service="basic"'):
+            with self.subTest(challenge=challenge):
+                registry = self.start(login="bearer", challenge=challenge)
+                self.store_login("one.json", auths={registry.host: {"auth": self.AUTH}})
+                self.push(self.make(f"{registry.host}/a:1"))
+
+    def test_identity_token(self):
+        """Another way to log in, for which the password is empty"""
+        registry = self.start(login="basic")
+        path = self.make(f"{registry.host}/a:1")
+        self.environment["REGISTRY_AUTH_FILE"] = str(self.directory / "one.json")
+        auth = base64.b64encode(b"00000000-0000-0000-0000-000000000000:").decode()
+        self.store_login("one.json", auths={registry.host: {"auth": auth, "identitytoken": "secret"}})
+        self.fails("is an identity token, which ocre-image cannot use", "push", path)
+        helper = self.directory / "docker-credential-test"
+        helper.write_text('#!/bin/sh\necho \'{"Username":"<token>","Secret":"secret"}\'\n')
+        helper.chmod(0o755)
+        self.environment["PATH"] = f"{self.directory}:{self.environment['PATH']}"
+        self.store_login("one.json", credHelpers={registry.host: "test"})
+        self.fails("is an identity token, which ocre-image cannot use", "push", path)
+
+    def test_proxy(self):
+        """Never for a registry on this computer: the password would leave it without encryption"""
+        proxy = self.start(login="basic")
+        registry = self.start(login="basic")
+        self.environment["http_proxy"] = "http://" + proxy.host
+        self.push("-u", "user", "--password-stdin", self.make(f"{registry.host}/a:1"), input=b"pass:word\n")
+        self.assertEqual(proxy.requests, [])
+        # Another one uses it
+        self.fails("needs a login", "push", "--plain-http", self.make("registry.example.com/a:1"))
+        self.assertEqual(len(proxy.requests), 1)
+
+    def test_wrong_answers(self):
+        """One line for the user, and never a token in it"""
+        upload, token = ("POST", "/uploads"), ("GET", "/token")
+        long = "a" * 70
+        cases = [("gave an answer that is not valid", {upload: (202, b"", {"Location": location})}) for location in (
+            "/v2/x y", "http://127.0.0.1:port/x", "http://[::1/x", "/v2/\xe4",
+            f"http://{long}.example.com/x")]
+        cases += [("gave an answer that is not valid", {upload: (answer, b"", {})}) for answer in (
+            b"nothing\r\n\r\n", b"HTTP/1.1 500 X\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            b"HTTP/1.1 200 X\r\n" + b"A: b\r\n" * 200 + b"\r\n")]
+        cases += [("gave no token", {token: (200, content, {})}) for content in (
+            b'{"token":"secret\\nX: y"}', '{"token":"secret\u20ac"}'.encode(), b'{"token":5}', b"[" * 200000,
+            # It is valid, but nobody needs so much memory for a token
+            b'{"token":"secret-token","more":"' + b"a" * 2000000 + b'"}')]
+        # Python on macOS asks the system about this port
+        cases += [("not valid|Cannot connect", {upload: (202, b"", {"Location": "http://127.0.0.1:99999/x"})}),
+                  ("answered 500", {upload: (500, b"[" * 200000, {})}),
+                  ("closed connection", {upload: (b"", b"", {})})]
+        for message, fail in cases:
+            with self.subTest(fail=str(fail)[:100]):
+                registry = self.start(login="bearer", fail=fail)
+                result = self.run_tool("push", self.make(f"{registry.host}/a:1"), "-u", "user", "--password-stdin",
+                                       input=b"pass:word\n")
+                self.assertEqual((result.returncode, result.stderr.count(b"\n")), (1, 1), result.stderr)
+                self.assertRegex(result.stderr.decode(), message)
+                self.assertNotIn(b"secret", result.stderr)
+
+        # What is after the "?" is often a signature
+        location = "file:///etc/hosts?signature=secret"
+        registry = self.start(fail={upload: (202, b"", {"Location": location})})
+        result = self.run_tool("push", self.make(f"{registry.host}/a:1"))
+        self.assertIn(b"at 'file:///etc/hosts'\n", result.stderr)
+        self.fails("The password is not valid UTF-8", "push", "-u", "a", "--password-stdin", self.make("a.b/c"),
+                   input=b"\xff")
+        self.environment["REGISTRY_AUTH_FILE"] = self.write("one.json", b"[" * 200000)
+        self.fails("one.json' cannot be read", "push", self.make("a.b/c"))
+
     def test_encryption(self):
         """Never without it, if nobody said so"""
         registry = ocre_image.Registry("registry.example.com", "a", False, ("user", "password"))
@@ -1142,6 +1229,31 @@ class Push(Test):
                             {"io.containerd.image.name": "Hello"}, {"io.containerd.image.name": 5}):
             index["manifests"][0]["annotations"] = annotations
             change("has no name", files={"index.json": json.dumps(index).encode()})
+
+        # Fields that are missing or wrong, also in what belongs to an image
+        digest = index["manifests"][0]["digest"]
+
+        def add(message, command, entry=None, **manifest):
+            data = json.dumps({"subject": {"digest": digest}, **manifest}).encode()
+            name = hashlib.sha256(data).hexdigest()
+            entry = entry or {"mediaType": ocre_image.MANIFEST, "digest": "sha256:" + name, "size": len(data)}
+            data = ocre_image.tar((name, content, 0o644) for name, content in {
+                **files, "blobs/sha256/" + name: data, "index.json": json.dumps(
+                    {"manifests": [original, entry]}).encode()}.items())
+            self.fails(message, *command, self.write("changed.tar", data))
+
+        original = json.loads(files["index.json"])["manifests"][0]
+        for command in (["push"], ["serve"], ["store", str(self.directory / "images")]):
+            add("is not a valid image", command)
+            for size in (None, original["size"] + 1):
+                add("is not a valid image", command, {**original, "size": size})
+            for media_type in ("a/b\r\nX: y", "a/\u20ac"):
+                add("is not a valid image", command, {**original, "mediaType": media_type})
+        store = ["store", str(self.directory / "images")]
+        add("is not a valid image", store, layers=[], artifactType=ocre_image.BUNDLE)
+        # The entry itself is right, but what it is about is not in the file
+        original = {**original, "digest": "sha256:" + "0" * 64}
+        add("is not a valid image", store, original)
 
         # Podman writes the full name there
         registry = self.start()
@@ -1328,10 +1440,9 @@ class Sign(Test):
 
 
 class Serve(Test):
-    def start(self, *arguments):
-        """Returns the addresses in the commands that it prints"""
-        process = subprocess.Popen([sys.executable, str(PROGRAM), "serve", "--address", "127.0.0.1", "--port", "0",
-                                    *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    def start(self, *arguments, stderr=subprocess.DEVNULL):
+        process = subprocess.Popen([sys.executable, "-u", str(PROGRAM), "serve", "--address", "127.0.0.1", "--port", "0",
+                                    *arguments], stdout=subprocess.PIPE, stderr=stderr, text=True)
 
         def stop():
             process.terminate()
@@ -1412,12 +1523,36 @@ class Serve(Test):
         content = self.get(f"{host}/v2/user/hello/referrers/{entry['digest']}")[2]
         self.assertEqual(json.loads(content)["manifests"], [])
 
+    def test_client_that_is_gone(self):
+        """One line in the log, and the next client gets its answer"""
+        path = str(self.directory / "a.tar")
+        self.build("-t", "a", "-o", path, self.wasm)
+        with open(self.directory / "log", "wb") as log:
+            process = self.start(path, stderr=log)
+        host, port = re.search(r"(127\.0\.0\.1):(\d+)", process.stdout.readline()).groups()
+        with socket.create_connection((host, int(port)), timeout=60) as client:
+            client.sendall(b"GET http://[::1/v2/ HTTP/1.1\r\n\r\n")
+            self.assertIn(b" 404 ", client.recv(100))
+            # Closing it in this way is an error for the server, which waits for the next request
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        # The order is certain only after the server has seen it
+        for _ in range(600):
+            text = (self.directory / "log").read_text()
+            if "Connection reset" in text:
+                break
+            time.sleep(0.1)
+        self.assertRegex(text, r"(?m)^127\.0\.0\.1: .*Connection reset")
+        self.assertNotIn("Traceback", text)
+        self.assertEqual(self.get(f"{host}:{port}/v2/")[0], 200)
+
     def test_errors(self):
         path = str(self.directory / "a.tar")
         other = str(self.directory / "b.tar")
         self.build("-t", "ghcr.io/user/hello:1.0", "-o", path, self.wasm)
         self.build("-t", "docker.io/user/hello:1.0", "-o", other, self.wasm, "x")
         self.fails("Two images have the name user/hello:1.0", "serve", path, other)
+        for port in ("65536", "-1"):
+            self.fails(f"Cannot use the port {port}: it is not from 0 to 65535", "serve", "--port", port, path)
         files = Image(pathlib.Path(path).read_bytes()).files
         files["index.json"] = b'{"manifests":[]}'
         data = ocre_image.tar((name, content, 0o644) for name, content in files.items())
