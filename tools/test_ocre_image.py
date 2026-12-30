@@ -445,6 +445,27 @@ class Build(Test):
             return str(error)
         return packed[index][member.offset_data:member.offset_data + member.size]
 
+    def test_others(self):
+        for expected, *layers in (
+                (0, ["a/b.wasm"]),
+                (0, ["a/", "a/b.wasm"]),
+                (2, ["a/b.wasm", "web/x"]),
+                (4, ["a/b.wasm", "a/c", "web/", "web/x", "web/y"]),
+                (1, ["a/b.wasm", "web/x"], ["web/.wh.x", "web/"]),
+                (0, ["a/b.wasm", "web/x"], [".wh.web"]),
+                (2, ["a/b.wasm", "web/x", "web/y/z"], ["web/.wh..wh..opq", "web/n"]),
+                (1, ["a/b.wasm", "web/x"], ["web"])):
+            packed = []
+            for names in layers:
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode="w") as archive:
+                    for name in names:
+                        member = tarfile.TarInfo(name.rstrip("/"))
+                        member.type = tarfile.DIRTYPE if name.endswith("/") else tarfile.REGTYPE
+                        archive.addfile(member)
+                packed.append(data.getvalue())
+            self.assertEqual(expected, ocre_image.count_others("a/b.wasm", packed), layers)
+
     def test_layers(self):
         low, high = [("a/b.wasm", b"low")], [("./a/b.wasm", b"high")]
         self.assertEqual(self.layered(low), b"low")
