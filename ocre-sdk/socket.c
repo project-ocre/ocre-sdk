@@ -980,10 +980,12 @@ int getpeername(int fd, struct sockaddr *restrict out, socklen_t *restrict size)
         return -1;
     }
 
-    /* Many programs do this to know if connect() has worked */
-    if (item.state == CONNECTING)
+    /* Many programs do this to know if connect() has worked. If not, the state does not change, because SO_ERROR still has
+     * to tell the reason. */
+    if (item.state == CONNECTING && !check_connecting(fd))
     {
-        finish_connecting(&item);
+        item.state = CONNECTED;
+        set_state(fd, CONNECTED);
     }
 
     if (item.state != CONNECTED)
