@@ -255,7 +255,7 @@ ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out my-i
 And if it also waits for the button, with the port 2 and the pin 13:
 
 ```sh
-ocre run -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image.wasm
+ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image.wasm
 ```
 
 This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/gpio.md) with the files `value` and `edge`.
