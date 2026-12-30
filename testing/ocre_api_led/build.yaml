@@ -5,9 +5,9 @@
 
 version: '1'
 
-name: blinky
+name: ocre_api_led
 binaries:
-  - path: build/blinky.wasm
+  - path: build/ocre_api_led.wasm
 
 config:
   environment:

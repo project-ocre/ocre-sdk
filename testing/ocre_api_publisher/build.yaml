@@ -6,10 +6,10 @@
 
 version: '1'
 
-name: publisher
+name: ocre_api_publisher
 
 binaries:
-  - path: build/publisher.wasm
+  - path: build/ocre_api_publisher.wasm
 
 config:
   environment:

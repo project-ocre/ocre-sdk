@@ -2,13 +2,13 @@ cmake_minimum_required (VERSION 3.20.0)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../ocre.cmake)
 
-project(blinky)
+project(ocre_api_timer)
 
-add_executable(blinky.wasm main.c)
+add_executable(ocre_api_timer.wasm main.c)
 
 add_subdirectory(../../ocre-sdk ocre-sdk)
 
-target_link_libraries(blinky.wasm
+target_link_libraries(ocre_api_timer.wasm
     PUBLIC
     ocre_api
 )
