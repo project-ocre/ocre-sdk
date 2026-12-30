@@ -9,12 +9,14 @@
 import argparse
 import base64
 import datetime
+import gzip
 import hashlib
 import http.server
 import io
 import json
 import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -47,12 +49,19 @@ MAX_DOCUMENT = 64 * 1024
 MAX_NEEDS = 32
 MAX_NEED = 256
 MAX_MANIFESTS = 64
+MAX_LAYERS = 32
 MAX_LAYER = 1024 * 1024 * 1024
+# Of the arguments, variables, labels, volumes and ports, of each
+MAX_ENTRIES = 256
+# With the directories. A firmware can have another limit than this one of a board.
+MAX_FILES = 4096
+MAX_FILES_OF_BOARD = 256
 # Of a name in a tar header without extensions
 MAX_FILE_NAME = 100
 MAX_PREFIX = 155
-# A firmware can have another limit, and Linux has 4096
-MAX_FILES_OF_BOARD = 256
+
+# What a document of somebody else can cause, if it is not as expected
+WRONG_DOCUMENT = (ValueError, LookupError, TypeError, AttributeError, RecursionError)
 
 
 class ImageError(Exception):
@@ -119,7 +128,7 @@ def cut(text, delimiters):
 def clean_path(path):
     parts = [part for part in path.split("/") if part not in ("", ".")]
     if ".." in parts:
-        raise ImageError(f"The path '{path}' has '..' in it")
+        raise ImageError(f"The path '{printable(path)}' has '..' in it")
     return "/" + "/".join(parts)
 
 
@@ -249,6 +258,28 @@ def format_reference(reference):
     return text
 
 
+def write_file(path, data):
+    """With another name first. So a failure leaves the old file as it was, and nobody sees a part of the new one."""
+    if path.startswith("/dev/") or os.path.exists(path) and not os.path.isfile(path):
+        # Nothing can replace /dev/stdout or a pipe
+        with open(path, "wb") as file:
+            file.write(data)
+        return
+    path = os.path.realpath(path)
+    new = os.path.join(os.path.dirname(path), f".{os.urandom(8).hex()}.new")
+    try:
+        with open(new, "xb") as file:
+            file.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, new)
+        os.replace(new, path)
+    except OSError as error:
+        raise OSError(error.errno, error.strerror, path) from None
+    finally:
+        if os.path.exists(new):
+            os.remove(new)
+
+
 # Tar files. The module tarfile writes other bytes in other versions of Python, so this does it.
 
 def tar_entry(name, data, mode):
@@ -273,10 +304,10 @@ def tar(entries):
     return b"".join(tar_entry(*entry) for entry in entries) + bytes(1024)
 
 
-def gzip(data):
+def compress(data):
     """Always the same bytes with the same zlib. The module gzip adds the time."""
-    compress = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS, 9)
-    body = compress.compress(data) + compress.flush()
+    packer = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS, 9)
+    body = packer.compress(data) + packer.flush()
     header = b"\x1f\x8b\x08\0\0\0\0\0\x02\xff"
     return header + body + struct.pack("<II", zlib.crc32(data), len(data) & 0xffffffff)
 
@@ -355,11 +386,18 @@ class Layout:
                 layout.blobs["sha256:" + digest] = data
         try:
             layout.images = json.loads(files["index.json"])["manifests"]
-            for image in layout.images:
-                layout._types.update((item["digest"], item["mediaType"]) for item in layout.walk(image))
+            for item in [item for image in layout.images for item in layout.walk(image)]:
+                # The type becomes a header of http
+                if not re.fullmatch(r"[\w.+/-]+", item["mediaType"], re.ASCII) or not isinstance(item["size"], int):
+                    raise ValueError
+                if item["digest"] in layout.blobs and len(layout.blobs[item["digest"]]) != item["size"]:
+                    raise ValueError
+                layout._types[item["digest"]] = item["mediaType"]
             layout.referrers = [entry for entry in layout.images if layout.subject(entry)]
             layout.images = [entry for entry in layout.images if entry not in layout.referrers]
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            for entry in layout.referrers:
+                layout.referrers_of(layout.subject(entry))
+        except WRONG_DOCUMENT:
             raise ImageError(f"'{path}' is not a valid image") from None
         return layout
 
@@ -405,12 +443,25 @@ class Layout:
         return []
 
 
+# Platforms
+
+PLATFORM = ("os", "architecture", "variant")
+
+
+def platform_of(document):
+    """The platform of a config or of an entry of an index, or "" without one. Ocre reads the older names too."""
+    system, architecture, variant = (document.get(field) or "" for field in PLATFORM)
+    system = "wasip1" if system == "wasi" else system
+    architecture = "wasm" if architecture == "wasm32" else architecture
+    return "/".join(filter(None, (system, architecture, variant))) if system and architecture else ""
+
+
 # Build
 
 def check_program(path, data, platform):
     """Returns the format of a compiled file, or None for WebAssembly"""
     system, architecture = platform.split("/")[:2]
-    is_wasm = architecture in ("wasm", "wasm32")
+    is_wasm = architecture == "wasm"
     if data[:4] == b"\0asm":
         if data[6:8] == b"\1\0":
             raise ImageError(f"'{path}' is a component (wasip2). Ocre runs modules: build it for wasip1")
@@ -435,7 +486,7 @@ def parse_platform(text):
         raise ImageError(f"'{printable(text)}' is not a platform, such as wasip1/wasm or wasip1/arm/v8m=hello.aot")
     if platform.startswith("wasip2/"):
         raise ImageError("Ocre does not run components (wasip2)")
-    return platform, path or None
+    return platform_of(dict(zip(PLATFORM, platform.split("/")))), path or None
 
 
 def split_pair(option, text, what="NAME=VALUE"):
@@ -462,10 +513,8 @@ def parse_needs(options):
         texts.append((name, need))
     for text in options.capability:
         texts.append((re.sub("[^a-z0-9-]", "-", text.partition(",")[0]), "capability=" + text))
-    if options.memory:
+    if options.memory is not None:
         texts.append(("memory", "memory=" + options.memory))
-    if len(texts) > MAX_NEEDS:
-        raise ImageError(f"There are {len(texts)} needs. The limit of Ocre is {MAX_NEEDS}")
 
     labels = {}
     experimental = set()
@@ -485,6 +534,29 @@ def parse_needs(options):
     return labels, sorted(experimental)
 
 
+def clean_volume(text):
+    path = clean_path(text)
+    if not text.startswith("/") or path == "/":
+        raise ImageError(f"A volume is the absolute path of a directory, and not '{printable(text)}'")
+    return path
+
+
+def check_settings(settings):
+    """What Ocre checks when it reads an image, also one of another program"""
+    for name, values in settings.items():
+        if isinstance(values, (list, dict)) and len(values) > MAX_ENTRIES:
+            raise ImageError(f"'{printable(name)}' has {len(values)} entries. The limit of Ocre is {MAX_ENTRIES}")
+    for variable in settings.get("Env") or []:
+        if variable.find("=") < 1:
+            raise ImageError(f"The variable '{printable(variable)}' is not NAME=VALUE")
+    labels = settings.get("Labels") or {}
+    needs = [name for name in labels if name.startswith(NEED)]
+    if len(needs) > MAX_NEEDS:
+        raise ImageError(f"There are {len(needs)} needs. The limit of Ocre is {MAX_NEEDS}")
+    for name in needs:
+        parse_need(name[len(NEED):], labels[name])
+
+
 def parse_settings(options):
     """What is in the config for all the platforms"""
     labels, experimental = parse_needs(options)
@@ -494,7 +566,7 @@ def parse_settings(options):
         if value is not None:
             annotations["org.opencontainers.image." + name] = check_text("--" + name, value, control=True)
     labels.update(annotations)
-    if options.runtime:
+    if options.runtime is not None:
         if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", options.runtime):
             raise ImageError(f"--runtime is ENGINE/INTERFACE, such as wamr/wasip1, and not '{options.runtime}'")
         labels[OCRE + "runtime"] = options.runtime
@@ -509,10 +581,7 @@ def parse_settings(options):
         put(environment, "--env", *split_pair("--env", text))
     volumes = {}
     for text in options.volume:
-        path = clean_path(check_text("--volume", text))
-        if not text.startswith("/") or path == "/":
-            raise ImageError(f"--volume is the absolute path of a directory, and not '{text}'")
-        put(volumes, "--volume", path, {})
+        put(volumes, "--volume", clean_volume(check_text("--volume", text)), {})
     ports = {}
     for text in options.expose:
         match = re.fullmatch(r"([1-9][0-9]{0,4})(/tcp|/udp)?", text)
@@ -521,7 +590,7 @@ def parse_settings(options):
         put(ports, "--expose", match[1] + (match[2] or "/tcp"), {})
 
     settings = {"Env": [f"{name}={value}" for name, value in environment.items()], "Volumes": volumes,
-                "ExposedPorts": ports, "Labels": labels}
+                "ExposedPorts": ports, "Labels": labels, "Cmd": options.arguments}
     return {key: value for key, value in settings.items() if value}, annotations, experimental
 
 
@@ -535,6 +604,9 @@ def creation_time():
 
 
 def read_program(path):
+    if os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path):
+        # Nobody may ever write into a pipe
+        raise ImageError(f"'{path}' is not a file")
     size = os.path.getsize(path)
     if size > MAX_LAYER:
         raise ImageError(f"'{path}' is larger than 1 GB")
@@ -542,11 +614,12 @@ def read_program(path):
         return file.read()
 
 
-def find_files(directory):
+def find_files(directory, inputs):
     """All the files in a directory, with their path in it, and always in the same order"""
+    inputs.append(directory)
     for entry in sorted(os.scandir(directory), key=lambda entry: entry.name):
         if entry.is_dir(follow_symlinks=False):
-            for path, file in find_files(entry.path):
+            for path, file in find_files(entry.path, inputs):
                 yield f"{entry.name}/{path}", file
         elif entry.is_file():
             yield entry.name, entry.path
@@ -563,7 +636,7 @@ def read_files(options, program):
             raise ImageError(f"--file is /PATH=FILE, and not '{printable(text)}'")
         target = clean_path(target)
         if os.path.isdir(source):
-            found = [(clean_path(f"{target}/{path}"), file) for path, file in find_files(source)]
+            found = [(clean_path(f"{target}/{path}"), file) for path, file in find_files(source, options.inputs)]
         else:
             found = [(target, source)]
         for path, file in found:
@@ -574,23 +647,21 @@ def read_files(options, program):
             put(files, "--file", path[1:], file)
     if program in files:
         raise ImageError(f"'/{program}' is the program, so --file needs another path")
-    for path in files:
-        parts = path.split("/")
-        for count in range(1, len(parts)):
-            above = "/".join(parts[:count])
-            if above in files or above == program:
-                raise ImageError(f"'/{above}' is a file, so '/{path}' cannot be in it")
     if "" in files:
         raise ImageError("--file needs the path of a file, and not only '/'")
     if sum(os.path.getsize(file) for file in files.values()) > MAX_LAYER:
         raise ImageError("The files are larger than 1 GB")
+    options.inputs += files.values()
     return [(path, read_program(file), 0o644) for path, file in sorted(files.items())]
 
 
 def add_platform(layout, options, settings, annotations, platform, path, name, files):
+    """Returns the descriptor, and how many files Ocre counts"""
+    options.inputs.append(path)
     data = read_program(path)
     aot = check_program(path, data, platform)
-    fields = dict(zip(("os", "architecture", "variant"), platform.split("/")))
+    fields = dict(zip(PLATFORM, platform.split("/")))
+    count = 0
 
     if options.artifact:
         if aot:
@@ -601,13 +672,15 @@ def add_platform(layout, options, settings, annotations, platform, path, name, f
                                                   **fields}))
     else:
         raw = tar([(name, data, 0o755), *files])
+        if len(raw) > MAX_LAYER:
+            raise ImageError("The program and the files are larger than 1 GB")
+        count = list_files([raw])[1]
         packed = options.compression == "gzip"
-        layer = layout.add(LAYER + "+gzip", gzip(raw)) if packed else layout.add(LAYER, raw)
+        layer = layout.add(LAYER + "+gzip", compress(raw)) if packed else layout.add(LAYER, raw)
         settings = {**settings, "Entrypoint": ["/" + name], "WorkingDir": "/"}
-        if options.arguments:
-            settings["Cmd"] = options.arguments
         if aot:
             settings["Labels"] = {**settings.get("Labels", {}), OCRE + "aot": aot}
+        check_settings(settings)
         rootfs = {"type": "layers", "diff_ids": [digest_of(raw)]}
         config = layout.add(CONFIG, to_json({"created": creation_time(), "config": settings, "rootfs": rootfs,
                                              **fields}))
@@ -615,7 +688,7 @@ def add_platform(layout, options, settings, annotations, platform, path, name, f
     manifest = {"schemaVersion": 2, "mediaType": MANIFEST, "config": config, "layers": [layer]}
     if annotations:
         manifest["annotations"] = annotations
-    return {**layout.add(MANIFEST, to_json(manifest)), "platform": fields}
+    return {**layout.add(MANIFEST, to_json(manifest)), "platform": fields}, count
 
 
 # Sign
@@ -700,33 +773,35 @@ def build(options):
 
     settings, annotations, experimental = parse_settings(options)
     if options.artifact and (settings.keys() - {"Labels"} or settings.get("Labels", {}) != annotations or
-                             options.arguments or options.compression or options.file):
+                             options.compression or options.file):
         raise ImageError("The format of --artifact has no place for arguments, needs and other settings. Only "
                          "--version, --license, --source and --description are possible")
 
     files = read_files(options, name)
     layout = Layout()
-    images = [add_platform(layout, options, settings, annotations, platform, path or options.program, name, files)
-              for platform, path in platforms]
+    images, counts = zip(*(add_platform(layout, options, settings, annotations, platform, path or options.program, name,
+                                        files) for platform, path in platforms))
     notes = []
     if len(images) > 1:
         index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": images}
         if annotations:
             index["annotations"] = annotations
         image = layout.add(INDEX, to_json(index))
-        if not any(re.match("wasi(p1)?/wasm", platform) for platform, _ in platforms):
+        if not any(re.match("wasip1/wasm(/|$)", platform) for platform, _ in platforms):
             notes.append("Without the platform wasip1/wasm, the image only runs on these processors")
     else:
         image = images[0]
     image["annotations"] = {NAME_ANNOTATION: format_reference(reference), TAG_ANNOTATION: reference.tag}
     layout.images = [image]
     if options.sign_key:
+        if os.path.isfile(options.sign_key):
+            options.inputs.append(options.sign_key)
         sign(layout, image, options.sign_with or "openssl", options.sign_key)
     elif options.sign_with:
         raise ImageError("--sign-with needs --sign-key")
-    if len(files) >= MAX_FILES_OF_BOARD:
-        notes.append(f"With the program, the image has {len(files) + 1} files. A board can usually only use "
-                     f"{MAX_FILES_OF_BOARD}")
+    if max(counts) > MAX_FILES_OF_BOARD:
+        notes.append(f"With the program and the directories, the image has {max(counts)} files. A board can usually "
+                     f"only use {MAX_FILES_OF_BOARD}")
     if experimental:
         notes.append(f"These protocols are experimental, and can change in a later Ocre: {', '.join(experimental)}")
     return layout, image["digest"], notes
@@ -735,71 +810,136 @@ def build(options):
 # The storage of Ocre, for a firmware that already has images. Ocre reads these files, so they are what "ocre load"
 # writes. Check "Images" in docs/how-it-works/StateInformation.md of Ocre.
 
-def find_program(config, layers):
-    """The path of the program, and where it is: the layer, and the place in its tar file"""
-    words = config.get("Entrypoint") or config.get("Cmd") or [""]
-    path = clean_path(words[0] if words[0].startswith("/") else f"{config.get('WorkingDir') or ''}/{words[0]}")[1:]
-    # The highest layer has the last word, also if it deletes the file or replaces one of its directories
-    parts = path.split("/")
-    for index in reversed(range(len(layers))):
-        with tarfile.open(fileobj=io.BytesIO(layers[index])) as archive:
-            members = {os.path.normpath(member.name).lstrip("/"): member for member in archive}
-        member = members.get(path)
-        if member and member.isreg():
-            return path, index, member
-        above = ["/".join(parts[:count]) for count in range(1, len(parts) + 1)]
-        hidden = [os.path.join(os.path.dirname(name), ".wh." + os.path.basename(name)) for name in above]
-        hidden += [os.path.join(os.path.dirname(name), ".wh..wh..opq") for name in above]
-        if member or any(name in members for name in hidden) or \
-                any(name in members and not members[name].isdir() for name in above):
-            break
-    raise ImageError(f"The image has no file '/{printable(path)}'")
+# The entry of the tar file, or None for a directory that has none. The number of the layer that has the content, and of
+# the one that has added it.
+File = namedtuple("File", "member layer added")
 
 
-def count_others(program, layers):
-    """How many files, directories and links the image has, without the program and the directories above it"""
+def is_directory(file):
+    return file.member is None or file.member.isdir()
+
+
+def list_files(layers):
+    """What is at each path. The later layers replace and remove. Returns also how many files Ocre counts, which are
+    more. Its table is in src/ocre/oci/files.c, and has the same rules."""
     files = {}
-    for number, layer in enumerate(layers):
-        def remove(path, itself, number=number):
-            for name in [name for name, (_, added) in files.items() if added < number and
-                         (name.startswith(path + "/" if path else "") or itself and name == path)]:
-                del files[name]
+    count = 0
 
-        with tarfile.open(fileobj=io.BytesIO(layer)) as archive:
+    def remove(path, itself, layer):
+        for name in [name for name, file in files.items() if file.added < layer and
+                     (name.startswith(path + "/" if path else "") or itself and name == path)]:
+            del files[name]
+
+    def add_parents(path, layer):
+        """Returns the nearest one that was there"""
+        nonlocal count
+        while path := os.path.dirname(path):
+            if path in files:
+                if is_directory(files[path]):
+                    files[path] = files[path]._replace(added=layer)
+                return path
+            files[path] = File(None, layer, layer)
+            count += 1
+        return None
+
+    for number, layer in enumerate(layers):
+        # The usual mode would also read a compressed one
+        with tarfile.open(fileobj=io.BytesIO(layer), mode="r:") as archive:
             for member in archive:
-                path = os.path.normpath("/" + member.name).lstrip("/")
+                count += 1
+                if member.issparse() or not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
+                    raise ImageError(f"'{printable(member.name)}' is a device, a named pipe or a sparse file")
+                path = clean_path(member.name)[1:]
                 directory, name = os.path.split(path)
-                if name == ".wh..wh..opq":
-                    remove(directory, False)
-                elif name.startswith(".wh."):
-                    if not name.startswith(".wh..wh."):
-                        remove(os.path.join(directory, name[len(".wh."):]), True)
-                elif path:
-                    if not member.isdir():
-                        remove(path, False)
-                    files[path] = (member.isdir(), number)
-    names = set(files)
-    for name in files:
-        while name := os.path.dirname(name):
-            names.add(name)
-    return sum(name != program and not program.startswith(name + "/") for name in names)
+                source = number
+                if name.startswith(".wh."):
+                    # The file of another layer that this one removes. The directory stays.
+                    if name == ".wh..wh..opq":
+                        remove(directory, False, number)
+                    elif not name.startswith(".wh..wh."):
+                        remove(os.path.join(directory, name[len(".wh."):]), True, number)
+                    add_parents(path, number)
+                    continue
+                if member.islnk():
+                    target = files.get(clean_path(member.linkname)[1:])
+                    if not target or is_directory(target) or target.member.issym():
+                        raise ImageError(f"'/{printable(path)}' is a link to nothing")
+                    member, source = target.member, target.layer
+                if not member.isdir():
+                    remove(path, False, number)
+                if path:
+                    files[path] = File(member, source, number)
+
+    for path in list(files):
+        above = add_parents(path, 0)
+        if above and not is_directory(files[above]):
+            raise ImageError(f"'/{printable(above)}' is not a directory, so '/{printable(path)}' cannot be in it")
+    if count > MAX_FILES:
+        raise ImageError(f"With the directories, there are {count} files. The limit of Ocre is {MAX_FILES}")
+    return files, count
+
+
+def find_file(files, path):
+    """Follows at most 8 links, as Ocre. They never lead out of the image. Returns the real path, or None."""
+    found, rest, links = [], path.split("/"), 0
+    while rest:
+        part = rest.pop(0)
+        file = files.get("/".join([*found, part]))
+        if part == "..":
+            found = found[:-1]
+        elif file and file.member and file.member.issym():
+            links += 1
+            target = file.member.linkname
+            if links > 8:
+                return None
+            found = [] if target.startswith("/") else found
+            rest = target.split("/") + rest
+        elif part not in ("", "."):
+            found.append(part)
+    path = "/".join(found)
+    return path if path in files and not is_directory(files[path]) else None
 
 
 def describe(config, layers):
     """What Ocre needs to know to start the program, as in struct ocre_oci_info"""
     settings = dict(config.get("config") or {})
-    program, index, member = find_program(settings, layers)
-    digests = [digest_of(layer).partition(":")[2] for layer in layers]
+    check_settings(settings)
+    platform = platform_of(config)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){1,2}", platform):
+        raise ImageError("The image does not say its platform")
+
+    word = (settings.get("Entrypoint") or settings.get("Cmd") or [""])[0]
+    if not word:
+        raise ImageError("The image does not say which program to run")
+    program = clean_path(word if word.startswith("/") else f"{settings.get('WorkingDir') or ''}/{word}")[1:]
+    files = list_files(layers)[0]
+    real = find_file(files, program)
+    if real is None:
+        raise ImageError(f"The image has no file '/{printable(program)}'")
+    member, index, _ = files[real]
+    # Everything except the program and the directories above it
+    others = sum(name != real and not (is_directory(file) and real.startswith(name + "/"))
+                 for name, file in files.items())
     labels = settings.get("Labels") or {}
-    fields = [("platform", "/".join(config[field] for field in ("os", "architecture", "variant") if config.get(field)))]
-    fields += [("created", config["created"])] if config.get("created") else []
+
+    # Another runtime engine can run anything
+    if platform.startswith("wasip1/"):
+        head = layers[index][member.offset_data:member.offset_data + min(member.size, 8)]
+        if check_program("/" + printable(program), head, platform) and not labels.get(OCRE + "aot"):
+            raise ImageError(f"The program is compiled (AOT), but the image has no label '{OCRE}aot' with its format")
+    elif not member.size:
+        raise ImageError(f"'/{printable(program)}' is empty")
+
+    digests = [digest_of(layer).partition(":")[2] for layer in layers]
+    time = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
+    fields = [("platform", platform)]
+    fields += [("created", config["created"])] if re.fullmatch(time, config.get("created") or "") else []
     fields += [(field, labels[OCRE + field]) for field in ("runtime", "aot") if OCRE + field in labels]
     fields += [("workdir", settings["WorkingDir"])] if settings.get("WorkingDir") else []
     fields += [("program", program), ("program_layer", digests[index]), ("program_offset", member.offset_data),
-               ("program_size", member.size), ("size", sum(map(len, layers))),
-               ("others", count_others(program, layers))]
+               ("program_size", member.size), ("size", sum(map(len, layers))), ("others", others)]
     fields += [("layer", digest) for digest in digests]
-    settings["Volumes"] = list(dict.fromkeys(clean_path(path) for path in settings.get("Volumes") or []))
+    settings["Volumes"] = list(dict.fromkeys(clean_volume(path) for path in settings.get("Volumes") or []))
     for field, key in (("entrypoint", "Entrypoint"), ("cmd", "Cmd"), ("env", "Env"), ("volume", "Volumes"),
                        ("port", "ExposedPorts")):
         fields += [(field, value) for value in settings.get(key) or []]
@@ -811,52 +951,76 @@ def describe(config, layers):
     return b"".join(f"{field}={value}\0".encode() for field, value in fields)
 
 
-def replace_file(path, data):
-    with open(path + ".new", "wb") as file:
-        file.write(data)
-    os.replace(path + ".new", path)
+def choose_image(index, platform):
+    """The entry of an index for this platform. If there is only one image, it does not have to say its own."""
+    images = [entry for entry in index["manifests"] if not entry.get("artifactType") and
+              platform_of(entry.get("platform") or {}) != "unknown/unknown"]
+    for entry in images:
+        if platform_of(entry.get("platform") or {}) == platform:
+            return entry
+    return images[0] if len(images) == 1 and not platform_of(images[0].get("platform") or {}) else None
 
 
-def store(layout, image, name, directory, platform="wasip1/wasm"):
+def read_layer(data, media_type):
+    """The tar file"""
+    if media_type.endswith("gzip"):
+        # It can have several parts, and be much larger than before
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as file:
+            data = file.read(MAX_LAYER + 1)
+    elif not media_type.endswith(".tar"):
+        raise ImageError(f"It has a layer with the type {printable(media_type)}")
+    if len(data) > MAX_LAYER:
+        raise ImageError("It has a layer that is larger than 1 GB")
+    return data
+
+
+def read_image(layout, image, platform):
+    """The files for the storage, and the layers"""
     digest = image["digest"]
     files = {}
     bundles = [layout.blobs[json.loads(layout.blobs[entry["digest"]])["layers"][0]["digest"]]
                for entry in layout.referrers_of(digest) if entry["artifactType"] == BUNDLE]
     if bundles:
         files["signature"] = b"".join(bundle + b"\0" for bundle in bundles)
-    if image["mediaType"] != MANIFEST and "manifests" in json.loads(layout.blobs[digest]):
+    index = json.loads(layout.blobs[digest])
+    if "manifests" in index:
         files["index"] = layout.blobs[digest]
-        images = [entry for entry in json.loads(files["index"])["manifests"] if platform == "/".join(
-            entry.get("platform", {}).get(field) or "" for field in ("os", "architecture", "variant")).rstrip("/")]
-        if not images:
-            raise ImageError(f"{name} has no program for the platform {platform}. Use --platform")
-        image = images[0]
+        image = choose_image(index, platform)
+        if not image:
+            raise ImageError(f"It has no program for the platform {platform}. Use --platform")
+    files["manifest"] = layout.blobs[image["digest"]]
+    manifest = json.loads(files["manifest"])
+    if manifest["config"]["mediaType"] == WASM_CONFIG:
+        raise ImageError("It is a Wasm OCI Artifact. Ocre can load it, but it cannot be stored here")
+    if len(manifest["layers"]) > MAX_LAYERS:
+        raise ImageError(f"It has {len(manifest['layers'])} layers. The limit of Ocre is {MAX_LAYERS}")
+    files["config"] = layout.blobs[manifest["config"]["digest"]]
+    config = json.loads(files["config"])
+    if "manifests" in index and platform_of(image.get("platform") or {}) not in ("", platform_of(config)):
+        raise ImageError("The index has another platform than the image")
+    layers = [read_layer(layout.blobs[layer["digest"]], layer["mediaType"]) for layer in manifest["layers"]]
+    if [digest_of(layer) for layer in layers] != config["rootfs"]["diff_ids"]:
+        raise ImageError("It is damaged: a layer is another one than its settings say")
+    files["info"] = describe(config, layers)
+    return files, layers
+
+
+def store(layout, image, name, directory, platform="wasip1/wasm"):
+    digest = image["digest"]
     try:
-        files["manifest"] = layout.blobs[image["digest"]]
-        manifest = json.loads(files["manifest"])
-        if manifest["config"]["mediaType"] == WASM_CONFIG:
-            raise ImageError(f"{name} is a Wasm OCI Artifact. Ocre can load it, but it cannot be stored here")
-        files["config"] = layout.blobs[manifest["config"]["digest"]]
-        layers = [layout.blobs[layer["digest"]] for layer in manifest["layers"]]
-        for index, layer in enumerate(manifest["layers"]):
-            if layer["mediaType"].endswith("gzip"):
-                layers[index] = zlib.decompress(layers[index], zlib.MAX_WBITS | 16)
-            elif not layer["mediaType"].endswith(".tar"):
-                raise ImageError(f"{name} has a layer with the type {printable(layer['mediaType'])}")
-        config = json.loads(files["config"])
-        if [digest_of(layer) for layer in layers] != config["rootfs"]["diff_ids"]:
-            raise ImageError(f"{name} is damaged: a layer is another one than its settings say")
-        files["info"] = describe(config, layers)
-    except (KeyError, TypeError, AttributeError, ValueError, zlib.error, tarfile.TarError):
+        files, layers = read_image(layout, image, platform)
+    except ImageError as error:
+        raise ImageError(f"{name} cannot be stored. {error}") from None
+    except (*WRONG_DOCUMENT, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError):
         raise ImageError(f"{name} is not a valid image") from None
 
     target = os.path.join(directory, digest.replace(":", "-"))
     os.makedirs(target, exist_ok=True)
     os.makedirs(os.path.join(directory, "layers"), exist_ok=True)
     for layer in layers:
-        replace_file(os.path.join(directory, "layers", digest_of(layer).partition(":")[2]), layer)
+        write_file(os.path.join(directory, "layers", digest_of(layer).partition(":")[2]), layer)
     for file, data in files.items():
-        replace_file(os.path.join(target, file), data)
+        write_file(os.path.join(target, file), data)
 
     # A build can store several images at the same time, and all their names are in the same file. Windows does not have
     # this module.
@@ -869,12 +1033,15 @@ def store(layout, image, name, directory, platform="wasip1/wasm"):
         if os.path.exists(path):
             with open(path, encoding="utf-8") as file:
                 lines = [line for line in file if line.partition("=")[0] != name]
-        replace_file(path, "".join([*lines, f"{name}={digest}\n"]).encode())
+        write_file(path, "".join([*lines, f"{name}={digest}\n"]).encode())
     finally:
         os.close(lock)
 
 
 def command_store(options):
+    platform, path = parse_platform(options.platform)
+    if path:
+        raise ImageError("--platform is only a platform here, without a file")
     for path in options.files:
         layout = Layout.read(path)
         for image in layout.images:
@@ -882,17 +1049,17 @@ def command_store(options):
             if not names:
                 raise ImageError(f"'{path}' has an image without a name")
             name = format_reference(names[0])
-            store(layout, image, name, options.directory, options.platform)
+            store(layout, image, name, options.directory, platform)
             print("Stored", name)
 
 
 def read_options(options):
     """Adds what is in the file of --from. The command line wins, and both lists are used."""
-    if options.words:
-        options.program, *options.arguments = options.words
-    else:
-        options.program, options.arguments = None, []
-    if options.settings:
+    # It separates the options from the file, as in other programs
+    words = options.words[1:] if options.words[:1] == ["--"] else options.words
+    options.program, options.arguments = (words[0], words[1:]) if words else (None, [])
+    if options.settings is not None:
+        options.inputs.append(options.settings)
         try:
             import tomllib
         except ImportError:
@@ -900,7 +1067,7 @@ def read_options(options):
         with open(options.settings, "rb") as file:
             try:
                 settings = tomllib.load(file)
-            except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            except (ValueError, RecursionError) as error:
                 raise ImageError(f"'{options.settings}' is not valid: {error}") from None
         directory = os.path.dirname(options.settings)
         if isinstance(settings.get("program"), str):
@@ -910,7 +1077,7 @@ def read_options(options):
                 settings[name] = ["=".join([key, os.path.join(directory, path)] if equals else [key])
                                   for key, equals, path in (str(text).partition("=") for text in settings[name])]
         # With cosign, it can also be an address
-        if isinstance(settings.get("sign-key"), str) and "://" not in settings["sign-key"]:
+        if isinstance(settings.get("sign-key"), str) and not re.match("$|pkcs11:|.*://", settings["sign-key"]):
             settings["sign-key"] = os.path.join(directory, settings["sign-key"])
         for key, value in settings.items():
             name = key.replace("-", "_")
@@ -928,12 +1095,18 @@ def read_options(options):
                 raise ImageError(f"'{options.settings}': 'sign-with' is openssl or cosign")
             if name in options.lists:
                 setattr(options, name, value + old)
-            elif not old:
+            elif old in (None, False, []):
                 setattr(options, name, value)
 
 
 def command_build(options):
+    # The files and directories that were read
+    options.inputs = []
     read_options(options)
+    # A script can have a variable that is not set. An image without a signature would be a surprise.
+    for name in ("sign_key", "output", "output_storage"):
+        if getattr(options, name) == "":
+            raise ImageError(f"--{name.replace('_', '-')} is empty")
     if options.output_storage and options.output is not None:
         raise ImageError("-o and --output-storage cannot be used together")
     to_stdout = options.output in (None, "-") and not options.output_storage
@@ -948,8 +1121,9 @@ def command_build(options):
         sys.stdout.buffer.write(layout.to_bytes())
         sys.stdout.buffer.flush()
     else:
-        with open(options.output, "wb") as file:
-            file.write(layout.to_bytes())
+        if os.path.exists(options.output) and any(os.path.samefile(options.output, path) for path in options.inputs):
+            raise ImageError(f"'{options.output}' is also a file for the image, so it cannot be the output")
+        write_file(options.output, layout.to_bytes())
     for note in notes:
         print("Note:", note, file=sys.stderr)
     print(digest, file=sys.stderr if to_stdout else sys.stdout)
