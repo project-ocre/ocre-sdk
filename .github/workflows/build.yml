@@ -55,3 +55,28 @@ jobs:
           git -C ocre-runtime submodule update --init --depth 1 wasm-micro-runtime
           cmake -S ocre-sdk -B build-udp -DCMAKE_TOOLCHAIN_FILE=/opt/wasi-sdk/share/cmake/wasi-sdk.cmake "-DWAMR_ROOT=$PWD/ocre-runtime/wasm-micro-runtime"
           make -C build-udp socket_wasi_ext
+
+  # The container above has the WASI SDK, but only one version of Python and no Ninja
+  ocre-image:
+    name: ocre-image (Python ${{ matrix.python }})
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.x"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install Ninja
+        run: python3 -m pip install ninja
+
+      - name: Test ocre-image
+        run: python3 -B tools/test_ocre_image.py -v
