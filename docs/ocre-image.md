@@ -55,6 +55,7 @@ Usage: `ocre-image build -t NAME [-o FILE] [OPTION...] FILE [ARGUMENT...]`
 | `--sign-key FILE` | [Signs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) the image with this private key. `ocre-image` does not read the file: it gives its name to the program that signs. So it does not notice a key of another type that also has 256 bits, such as `secp256k1`. Only Ocre then refuses the public key |
 | `--sign-with PROGRAM` | The program that signs: `openssl`, which is the default, or `cosign`. With `cosign`, `--sign-key` can be everything that it accepts as a key |
 | `--output-storage DIR` | Writes the image into the [directory `images`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md#images) of Ocre, and not to a file. The builds of the firmware use it. It cannot be used together with `-o` |
+| `--depfile FILE` | Also writes the names of all the files and directories that the image is made from, in the format of Make. It is for build systems, and needs `-o` |
 
 These options can be used more than once: `--need`, `--capability`, `--platform`, `--env`, `--volume`, `--file`, `--expose` and `--label`.
 
@@ -78,7 +79,7 @@ The file of `--from` is in the format TOML, and needs Python 3.11 or newer. The 
 
 - Paths in it start in the directory of this file, and not in the current one. A `sign-key` with `://` or with `pkcs11:` at the start is an address, and not a path.
 - An option in the command replaces the one in the file. For a list, both are used.
-- The file says what the image is, and not where it goes. So `output`, `output-storage` and `from` are not possible in it.
+- The file says what the image is, and not where it goes. So `output`, `output-storage`, `depfile` and `from` are not possible in it.
 
 ### ocre-image store
 

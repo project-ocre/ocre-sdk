@@ -1103,12 +1103,18 @@ def read_options(options):
                 setattr(options, name, value)
 
 
+def write_depfile(path, output, inputs):
+    """What a build system has to look at, in the format of Make"""
+    names = [re.sub("([ #])", r"\\\1", os.path.abspath(name)).replace("$", "$$") for name in (output, *inputs)]
+    write_file(path, os.fsencode(f"{names[0]}: {' '.join(names[1:])}\n"))
+
+
 def command_build(options):
     # The files and directories that were read
     options.inputs = []
     read_options(options)
     # A script can have a variable that is not set. An image without a signature would be a surprise.
-    for name in ("sign_key", "output", "output_storage"):
+    for name in ("sign_key", "output", "output_storage", "depfile"):
         if getattr(options, name) == "":
             raise ImageError(f"--{name.replace('_', '-')} is empty")
     if options.output_storage and options.output is not None:
@@ -1116,6 +1122,8 @@ def command_build(options):
     to_stdout = options.output in (None, "-") and not options.output_storage
     if to_stdout and sys.stdout.isatty():
         raise ImageError("The image cannot be written to a terminal. Use -o FILE")
+    if options.depfile and (to_stdout or options.output_storage):
+        raise ImageError("--depfile needs -o FILE")
     layout, digest, notes = build(options)
     if options.output_storage:
         if options.artifact or options.compression == "gzip" or len(options.platform) > 1:
@@ -1128,6 +1136,8 @@ def command_build(options):
         if os.path.exists(options.output) and any(os.path.samefile(options.output, path) for path in options.inputs):
             raise ImageError(f"'{options.output}' is also a file for the image, so it cannot be the output")
         write_file(options.output, layout.to_bytes())
+        if options.depfile:
+            write_depfile(options.depfile, options.output, options.inputs)
     for note in notes:
         print("Note:", note, file=sys.stderr)
     print(digest, file=sys.stderr if to_stdout else sys.stdout)
@@ -1512,6 +1522,8 @@ def create_parser():
         "the address of one", choices=("openssl", "cosign"))
     command.add_argument("--artifact", action="store_true", help="make a Wasm OCI Artifact instead. It has no settings")
     command.add_argument("--from", dest="settings", metavar="FILE.toml", help="read the options from a file")
+    command.add_argument("--depfile", metavar="FILE", help="write the names of all the files that the image is made "
+                         "from, for a build system")
     command.add_argument("words", nargs=argparse.REMAINDER, metavar="FILE [ARGUMENT...]",
                          help="the WebAssembly file, and arguments for the program")
     # The file describes the image, and not where it goes
