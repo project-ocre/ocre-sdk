@@ -204,9 +204,11 @@ The images that were already sent stay in the registry. After you have corrected
 | `ghcr.io needs a login. Use 'docker login ghcr.io' or 'podman login ghcr.io', or give -u USER --password-stdin` | [Log in](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#log-in-to-push) |
 | `The login failed: ghcr.io answered ...` | The user or the password is wrong, or the token has expired |
 | `The upload failed: ghcr.io answered ...` | With 401 or 403, the user cannot write there: check the name of the image, and if the token has the permission to write. For another number, the rest of the message has the reason of the registry |
+| `The login for ghcr.io in '...' is an identity token, which ocre-image cannot use. ...` | Some registries, for example the one of Azure, give this to `docker login`. Create a password or a token for scripts there, and use it with `-u` and `--password-stdin` |
 | `The login for ghcr.io in '...' cannot be read: ...` | The file is damaged, or the program for passwords has failed. Log in again |
 | `-u USER and --password-stdin are only possible together` | Use both, or none of them |
 | `Cannot connect to 192.168.1.10:5000: ...` | Check the network and the address. If the message says that the server has no encryption, use `--plain-http` |
+| `ghcr.io gave an answer that is not valid: ...` | This is probably not a registry, or a proxy has answered |
 | `ghcr.io wants to continue without encryption, at '...'` | The registry is not configured correctly. Nothing was sent there |
 | `'hello.tar' is not a tar file with an image`, or `'hello.tar' has no index.json, so it is not an image in the OCI format` | Give a file of one of [these programs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#load-an-image-from-a-file), and not the `.wasm` file |
 | `'hello.tar' is damaged: ...` | Make the file again |
@@ -227,7 +229,7 @@ The messages about the file are the ones of [`ocre-image push`](#if-ocre-image-p
 |----------|------------|
 | `SOURCE_DATE_EPOCH` | The time that is written in the image, in seconds since 1970. Without it, this is `1970-01-01`, so that the time does not change the digest |
 | `REGISTRY_AUTH_FILE`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `DOCKER_CONFIG` | Where the [files](#files) with the passwords are, as for Podman and Docker |
-| `http_proxy`, `https_proxy`, `no_proxy` | The proxy for `ocre-image push` |
+| `http_proxy`, `https_proxy`, `no_proxy` | The proxy for `ocre-image push`. It is never used for `localhost` and the addresses that begin with `127.` |
 | `SSL_CERT_FILE` | A file with the certificates that are trusted for https, for example if your registry has its own certificate authority |
 
 ## Files
