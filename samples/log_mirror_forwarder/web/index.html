@@ -96,17 +96,10 @@
       wrap.scrollTop = wrap.scrollHeight;
     }
 
-    async function loadInitial() {
-      const r = await fetch('/log', {cache:'no-store'});
-      const text = await r.text();
-      const parts = text.length ? text.split('\n') : [];
-      if (parts.length && parts[parts.length-1] === '') parts.pop(); // drop trailing empty from split
-      renderAppend(parts.map(s => s + '\n'));
-    }
-
     function openWS() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onopen = () => { buffer.length = 0; wrap.textContent = ''; };  // The server sends the last lines again
       ws.onmessage = (ev) => {
         const data = (typeof ev.data === 'string') ? ev.data : '';
         // Defensive split in case multiple lines arrive together
@@ -124,8 +117,7 @@
     (async function start(){
       await getStatus();
       setInterval(getStatus, 2000);
-      await loadInitial();   // last 200 lines
-      openWS();              // stream new whole lines
+      openWS();              // the last lines, and then the new ones
     })();
   </script>
 </body>
