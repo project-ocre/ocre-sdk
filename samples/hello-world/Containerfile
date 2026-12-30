@@ -1,0 +1,9 @@
+# The compiler runs on your computer, so this stage is not for WebAssembly. The version is the same as in wasi_sdk.cmake.
+FROM --platform=$BUILDPLATFORM ghcr.io/webassembly/wasi-sdk:wasi-sdk-29 AS build
+COPY main.c /
+RUN /opt/wasi-sdk/bin/clang --target=wasm32-wasip1 -Os -Wl,--strip-all -o /hello-world.wasm /main.c
+
+# Only the program is in the image. It needs no Linux below it.
+FROM scratch
+COPY --from=build /hello-world.wasm /
+ENTRYPOINT ["/hello-world.wasm"]

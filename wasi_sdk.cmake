@@ -15,7 +15,8 @@ if(NOT WASI_SDK_PATH AND EXISTS /opt/wasi-sdk/share/cmake/wasi-sdk.cmake)
 endif()
 
 function(download_wasi_sdk)
-    # The checksums of the release at github.com/WebAssembly/wasi-sdk. Change them together with the version.
+    # The checksums of the release at github.com/WebAssembly/wasi-sdk. Change them together with the version, which is also
+    # in samples/hello-world/Containerfile.
     set(SHA256_x86_64-linux 87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171)
     set(SHA256_arm64-linux 052ad773397dc9e5aa99fb4cfef694175e6b1e81bb2ad1d3c8e7b3fc81441b7c)
     set(SHA256_x86_64-macos d0de2fd3ea5c57060efa87e4356c164bec3689972f2386f0c9a89c58e10cec8d)
