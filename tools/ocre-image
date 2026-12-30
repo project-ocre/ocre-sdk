@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +33,9 @@ CONFIG = "application/vnd.oci.image.config.v1+json"
 LAYER = "application/vnd.oci.image.layer.v1.tar"
 WASM_CONFIG = "application/vnd.wasm.config.v0+json"
 WASM_LAYER = "application/wasm"
+EMPTY = "application/vnd.oci.empty.v1+json"
+# The format of the signatures of cosign 3
+BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 
 NAME_ANNOTATION = "io.containerd.image.name"
 TAG_ANNOTATION = "org.opencontainers.image.ref.name"
@@ -300,11 +304,13 @@ def children(document):
 
 class Layout:
     # In this order in the file, so a board can refuse an image before the large files arrive
-    ORDER = (INDEX, MANIFEST, CONFIG, WASM_CONFIG)
+    ORDER = (INDEX, MANIFEST, CONFIG, WASM_CONFIG, EMPTY, BUNDLE)
 
     def __init__(self):
         self.blobs = {}
         self.images = []
+        # What belongs to an image, such as its signatures
+        self.referrers = []
         self._types = {}
 
     def add(self, media_type, data):
@@ -317,10 +323,11 @@ class Layout:
 
     def to_bytes(self):
         def rank(digest):
-            media_type = self._types[digest]
+            # A file of another program can have something that belongs to nothing
+            media_type = self._types.get(digest)
             return self.ORDER.index(media_type) if media_type in self.ORDER else len(self.ORDER)
 
-        index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": self.images}
+        index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": self.images + self.referrers}
         files = [("index.json", to_json(index)), ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')]
         files += [("blobs/sha256/" + digest.partition(":")[2], self.blobs[digest])
                   for digest in sorted(self.blobs, key=rank)]
@@ -349,7 +356,9 @@ class Layout:
         try:
             layout.images = json.loads(files["index.json"])["manifests"]
             for image in layout.images:
-                layout.walk(image)
+                layout._types.update((item["digest"], item["mediaType"]) for item in layout.walk(image))
+            layout.referrers = [entry for entry in layout.images if layout.subject(entry)]
+            layout.images = [entry for entry in layout.images if entry not in layout.referrers]
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise ImageError(f"'{path}' is not a valid image") from None
         return layout
@@ -364,6 +373,23 @@ class Layout:
                 if child["digest"] not in seen:
                     found += self.walk(child, seen)
         return found + [descriptor]
+
+    def subject(self, descriptor):
+        """The digest of the image that this belongs to, or None for an image"""
+        document = json.loads(self.blobs.get(descriptor["digest"], b"{}"))
+        return document["subject"]["digest"] if is_manifest(descriptor["mediaType"]) and "subject" in document else None
+
+    def referrers_of(self, digest):
+        """Complete descriptors, as a registry gives them"""
+        found = []
+        for entry in self.referrers:
+            if self.subject(entry) == digest:
+                document = json.loads(self.blobs[entry["digest"]])
+                more = {"artifactType": document.get("artifactType") or document["config"]["mediaType"],
+                        "annotations": document.get("annotations")}
+                found.append({**{key: entry[key] for key in ("mediaType", "digest", "size")},
+                              **{key: value for key, value in more.items() if value}})
+        return found
 
     def names(self, image):
         annotations = image.get("annotations") or {}
@@ -591,6 +617,62 @@ def add_platform(layout, options, settings, annotations, platform, path, name, f
     return {**layout.add(MANIFEST, to_json(manifest)), "platform": fields}
 
 
+# Sign
+
+def run(command, **options):
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, check=False, **options)
+    except FileNotFoundError:
+        raise ImageError(f"There is no program '{command[0]}', which has to sign the image") from None
+    if result.returncode:
+        raise ImageError(f"'{command[0]}' did not sign the image")
+    return result
+
+
+def make_signature(program, key, data):
+    """The program reads the key, and asks for its password. This one never sees them."""
+    if program == "openssl":
+        signature = run(["openssl", "dgst", "-sha256", "-sign", key], input=data).stdout
+    else:
+        # It could read the password from the standard input
+        with tempfile.TemporaryDirectory() as directory:
+            file, bundle = os.path.join(directory, "data"), os.path.join(directory, "bundle")
+            with open(file, "wb") as output:
+                output.write(data)
+            run(["cosign", "sign-blob", "--yes", "--tlog-upload=false", "--use-signing-config=false", "--key", key,
+                 "--bundle", bundle, file])
+            try:
+                with open(bundle, "rb") as result:
+                    signature = base64.b64decode(json.load(result)["messageSignature"]["signature"])
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ImageError("ocre-image cannot read the signature of cosign. It needs version 3") from None
+    # Two numbers with at most 33 bytes. A larger key has more, a smaller one at most 64 in total, and RSA has another
+    # format. The numbers of this key could also be so small, but only once in some hundred million signatures.
+    if signature[:1] != b"\x30" or not 64 < len(signature) <= 72 or len(signature) != signature[1] + 2:
+        raise ImageError("The key has to be of the type ECDSA P-256")
+    return signature
+
+
+def sign(layout, image, program, key):
+    """Add a signature in the format of cosign 3. It is an image of its own."""
+    kind, statement = "application/vnd.in-toto+json", to_json({
+        "_type": "https://in-toto.io/Statement/v1", "subject": [{"digest": {
+            "sha256": image["digest"].partition(":")[2]}}],
+        "predicateType": "https://sigstore.dev/cosign/sign/v1", "predicate": {}})
+    data = f"DSSEv1 {len(kind)} {kind} {len(statement)} ".encode() + statement
+    signature = make_signature(program, key, data)
+    bundle = layout.add(BUNDLE, to_json({
+        "mediaType": BUNDLE, "verificationMaterial": {"publicKey": {"hint": ""}},
+        "dsseEnvelope": {"payload": base64.b64encode(statement).decode(), "payloadType": kind,
+                         "signatures": [{"sig": base64.b64encode(signature).decode()}]}}))
+    descriptor = layout.add(MANIFEST, to_json({
+        "schemaVersion": 2, "mediaType": MANIFEST, "artifactType": BUNDLE, "config": layout.add(EMPTY, b"{}"),
+        "layers": [bundle], "subject": {key: image[key] for key in ("mediaType", "digest", "size")},
+        "annotations": {"dev.sigstore.bundle.content": "dsse-envelope",
+                        "dev.sigstore.bundle.predicateType": "https://sigstore.dev/cosign/sign/v1"}}))
+    layout.referrers.append({**descriptor, "artifactType": BUNDLE})
+
+
 def build(options):
     """Returns the file, the digest of the image, and notes for the user"""
     if not options.tag:
@@ -637,6 +719,10 @@ def build(options):
         image = images[0]
     image["annotations"] = {NAME_ANNOTATION: format_reference(reference), TAG_ANNOTATION: reference.tag}
     layout.images = [image]
+    if options.sign_key:
+        sign(layout, image, options.sign_with or "openssl", options.sign_key)
+    elif options.sign_with:
+        raise ImageError("--sign-with needs --sign-key")
     if len(files) >= MAX_FILES_OF_BOARD:
         notes.append(f"With the program, the image has {len(files) + 1} files. A board can usually only use "
                      f"{MAX_FILES_OF_BOARD}")
@@ -733,6 +819,10 @@ def replace_file(path, data):
 def store(layout, image, name, directory, platform="wasip1/wasm"):
     digest = image["digest"]
     files = {}
+    bundles = [layout.blobs[json.loads(layout.blobs[entry["digest"]])["layers"][0]["digest"]]
+               for entry in layout.referrers_of(digest) if entry["artifactType"] == BUNDLE]
+    if bundles:
+        files["signature"] = b"".join(bundle + b"\0" for bundle in bundles)
     if image["mediaType"] != MANIFEST and "manifests" in json.loads(layout.blobs[digest]):
         files["index"] = layout.blobs[digest]
         images = [entry for entry in json.loads(files["index"])["manifests"] if platform == "/".join(
@@ -818,17 +908,23 @@ def read_options(options):
             if isinstance(settings.get(name), list):
                 settings[name] = ["=".join([key, os.path.join(directory, path)] if equals else [key])
                                   for key, equals, path in (str(text).partition("=") for text in settings[name])]
-        for name, value in settings.items():
+        # With cosign, it can also be an address
+        if isinstance(settings.get("sign-key"), str) and "://" not in settings["sign-key"]:
+            settings["sign-key"] = os.path.join(directory, settings["sign-key"])
+        for key, value in settings.items():
+            name = key.replace("-", "_")
             old = getattr(options, name, None)
             is_list = name in options.lists or name == "arguments"
-            if not is_list and name not in options.singles and name != "program":
-                raise ImageError(f"'{options.settings}': there is no setting '{name}'")
+            if key != name.replace("_", "-") or not is_list and name not in options.singles and name != "program":
+                raise ImageError(f"'{options.settings}': there is no setting '{key}'")
             kind = bool if name == "artifact" else list if is_list else str
             if not isinstance(value, kind) or is_list and not all(isinstance(item, str) for item in value):
                 expected = {bool: "true or false", list: "a list of strings", str: "a string"}[kind]
-                raise ImageError(f"'{options.settings}': '{name}' has to be {expected}")
+                raise ImageError(f"'{options.settings}': '{key}' has to be {expected}")
             if name == "compression" and value not in ("none", "gzip"):
                 raise ImageError(f"'{options.settings}': 'compression' is none or gzip")
+            if name == "sign_with" and value not in ("openssl", "cosign"):
+                raise ImageError(f"'{options.settings}': 'sign-with' is openssl or cosign")
             if name in options.lists:
                 setattr(options, name, value + old)
             elif not old:
@@ -999,14 +1095,41 @@ class Registry:
             raise ImageError(self.reason("The upload failed", status, content))
 
     def push_manifest(self, name, media_type, data):
+        """Returns True if the registry finds what belongs to an image by itself"""
         url = f"/v2/{self.path}/manifests/{name}"
-        status, _, content = self.request("PUT", url, data, media_type)
+        status, headers, content = self.request("PUT", url, data, media_type)
         if status != 201:
             raise ImageError(self.reason("The upload failed", status, content))
+        return "OCI-Subject" in headers
+
+    def add_to_list(self, digest, entry):
+        """An old registry needs a list of what belongs to an image, with its digest as the tag"""
+        tag = digest.replace(":", "-")
+        status, _, content = self.request("GET", f"/v2/{self.path}/manifests/{tag}")
+        if status not in (200, 404):
+            raise ImageError(self.reason("The list of the signatures cannot be read", status, content))
+        try:
+            index = json.loads(content) if status == 200 else {}
+            entries = index.get("manifests", [])
+            if any(other["digest"] == entry["digest"] for other in entries):
+                return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ImageError(f"{self.host} has a list of the signatures that is not valid: {tag}") from None
+        self.push_manifest(tag, INDEX, to_json({**index, "schemaVersion": 2, "mediaType": INDEX,
+                                                "manifests": entries + [entry]}))
 
 
 def push(layout, image, reference, plain_http, login):
     registry = Registry(reference.host, reference.path, plain_http, login)
+    push_image(registry, layout, image, reference.tag)
+    for entry in layout.referrers_of(image["digest"]):
+        if not push_image(registry, layout, entry):
+            registry.add_to_list(image["digest"], entry)
+
+
+def push_image(registry, layout, image, tag=None):
+    """Returns what push_manifest() returns for the image itself, which is the last one"""
+    result = False
     for descriptor in layout.walk(image):
         digest = descriptor["digest"]
         if digest not in layout.blobs:
@@ -1014,10 +1137,10 @@ def push(layout, image, reference, plain_http, login):
         data = layout.blobs[digest]
         media_type = descriptor["mediaType"]
         if is_manifest(media_type):
-            is_top = descriptor is image
-            registry.push_manifest(reference.tag if is_top and reference.tag else digest, media_type, data)
+            result = registry.push_manifest(tag if descriptor is image and tag else digest, media_type, data)
         else:
             registry.push_blob(digest, data)
+    return result
 
 
 def command_push(options):
@@ -1068,7 +1191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         repositories, blobs = self.server.repositories, self.server.blobs
-        match = re.fullmatch(r"/v2/(.+)/(manifests|blobs|tags)/([^/]+)", path)
+        match = re.fullmatch(r"/v2/(.+)/(manifests|blobs|tags|referrers)/([^/]+)", path)
         if path in ("/v2", "/v2/"):
             return self.answer(200, b"{}")
         if not match or match[1] not in repositories:
@@ -1077,6 +1200,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tags = repositories[name]
         if kind == "tags" and what == "list":
             return self.answer(200, to_json({"name": name, "tags": sorted(tags)}))
+        if kind == "referrers":
+            index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": self.server.referrers.get(what, [])}
+            return self.answer(200, to_json(index), {"Content-Type": INDEX})
         digest = tags.get(what, what) if kind == "manifests" else what
         if kind == "tags" or digest not in blobs:
             return self.answer(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN","message":"It is not in the file"}]}')
@@ -1089,12 +1215,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def create_server(paths, address, port):
-    blobs, types, repositories = {}, {}, {}
+    blobs, types, repositories, referrers = {}, {}, {}, {}
     for path in paths:
         layout = Layout.read(path)
         blobs.update(layout.blobs)
-        for image in layout.images:
+        for image in layout.images + layout.referrers:
             types.update((item["digest"], item["mediaType"]) for item in layout.walk(image))
+        for image in layout.images:
+            referrers.setdefault(image["digest"], []).extend(
+                entry for entry in layout.referrers_of(image["digest"])
+                if entry not in referrers.get(image["digest"], []))
             for name in layout.names(image):
                 tags = repositories.setdefault(name.path, {})
                 if tags.setdefault(name.tag, image["digest"]) != image["digest"]:
@@ -1105,7 +1235,7 @@ def create_server(paths, address, port):
         server = http.server.ThreadingHTTPServer((address, port), Handler)
     except OSError as error:
         raise ImageError(f"Cannot use the port {port}: {error.strerror}. Choose another one with --port") from None
-    server.blobs, server.types, server.repositories = blobs, types, repositories
+    server.blobs, server.types, server.repositories, server.referrers = blobs, types, repositories, referrers
     return server
 
 
@@ -1169,6 +1299,9 @@ def create_parser():
     add(["--description"], "TEXT", "what the program does")
     add(["--compression"], "none|gzip", "none by default. A board needs 41 KB more memory to load an image with gzip",
         choices=("none", "gzip"))
+    add(["--sign-key"], "FILE", "sign the image with this private key of the type ECDSA P-256")
+    add(["--sign-with"], "openssl|cosign", "the program that signs, openssl by default. With cosign, the key can also be "
+        "the address of one", choices=("openssl", "cosign"))
     command.add_argument("--artifact", action="store_true", help="make a Wasm OCI Artifact instead. It has no settings")
     command.add_argument("--from", dest="settings", metavar="FILE.toml", help="read the options from a file")
     command.add_argument("words", nargs=argparse.REMAINDER, metavar="FILE [ARGUMENT...]",

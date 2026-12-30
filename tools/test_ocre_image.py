@@ -98,7 +98,7 @@ class Image:
         for name, content in self.files.items():
             if name.startswith("blobs/"):
                 assert name == "blobs/sha256/" + hashlib.sha256(content).hexdigest()
-        self.top, = json.loads(self.files["index.json"])["manifests"]
+        self.top, *self.signatures = json.loads(self.files["index.json"])["manifests"]
 
     def blob(self, descriptor):
         content = self.files["blobs/sha256/" + descriptor["digest"][7:]]
@@ -589,9 +589,11 @@ class Registry(http.server.ThreadingHTTPServer):
     """A registry in memory, which can also do what the real ones do: ask for a login, keep the files on another
     server, or fail"""
 
-    def __init__(self, login=None, storage=None, fail=None):
+    def __init__(self, login=None, storage=None, fail=None, referrers=False):
         super().__init__(("127.0.0.1", 0), RegistryHandler)
         self.login = login
+        # It finds the signatures of an image by itself
+        self.referrers = referrers
         self.storage = storage
         self.fail = fail or {}
         self.blobs = {}
@@ -671,7 +673,11 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
             assert self.headers["Content-Type"] == document["mediaType"]
             server.manifests["sha256:" + hashlib.sha256(data).hexdigest()] = data
             server.manifests[path[len("/v2/"):-len("/manifests")] + ":" + name] = data
-            return self.answer(201)
+            subject = document.get("subject") if server.referrers else None
+            return self.answer(201, **({"OCI_Subject": subject["digest"]} if subject else {}))
+        if self.command == "GET" and path.endswith("/manifests"):
+            data = server.manifests.get(path[len("/v2/"):-len("/manifests")] + ":" + name)
+            return self.answer(200, data) if data else self.answer(404)
         return self.answer(404)
 
     do_GET = do_HEAD = do_POST = do_PUT = handle_request
@@ -894,6 +900,166 @@ class Push(Test):
         self.assertIn("a/b:2", registry.manifests)
 
 
+def make_key(directory, name="key", kind=("EC", "-pkeyopt", "ec_paramgen_curve:P-256")):
+    """Returns the path of the private key. The public one has the ending .pem instead."""
+    path = directory / f"{name}.key"
+    for command in (["genpkey", "-algorithm", *kind, "-out", path],
+                    ["pkey", "-in", path, "-pubout", "-out", path.with_suffix(".pem")]):
+        subprocess.run(["openssl", *map(str, command)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return str(path)
+
+
+# In the place of cosign, which is large. It signs in the same way, and writes the same file. A test with the real one is
+# in the directory of the unit tests of Ocre: tests/unit/ocre/oci/data/make_signatures.py
+COSIGN = """#!/bin/sh
+set -e
+echo "$@" > "$HOME/arguments"
+while [ $# -gt 1 ]; do
+    case "$1" in
+        --key) KEY="$2" ;;
+        --bundle) BUNDLE="$2" ;;
+    esac
+    shift
+done
+SIGNATURE=$(openssl dgst -sha256 -sign "$KEY" "$1" | openssl base64 -A)
+echo "{\\"messageSignature\\":{\\"signature\\":\\"$SIGNATURE\\"}}" > "$BUNDLE"
+"""
+
+
+@unittest.skipUnless(shutil.which("openssl"), "it needs openssl")
+class Sign(Test):
+    def setUp(self):
+        super().setUp()
+        self.key = make_key(self.directory)
+
+    def assertSigned(self, image, key=None, position=0):
+        """Another program checks it"""
+        entry = image.signatures[position]
+        self.assertEqual(entry["artifactType"], ocre_image.BUNDLE)
+        manifest = image.json(entry)
+        self.assertEqual(manifest["artifactType"], ocre_image.BUNDLE)
+        self.assertEqual(manifest["subject"], {key: image.top[key] for key in ("mediaType", "digest", "size")})
+        self.assertEqual(image.blob(manifest["config"]), b"{}")
+        bundle = image.json(manifest["layers"][0])["dsseEnvelope"]
+        payload = base64.b64decode(bundle["payload"])
+        statement = json.loads(payload)
+        self.assertEqual(statement["subject"], [{"digest": {"sha256": image.top["digest"][7:]}}])
+        self.assertEqual(statement["predicateType"], "https://sigstore.dev/cosign/sign/v1")
+        kind = bundle["payloadType"]
+        data = self.write("signed", f"DSSEv1 {len(kind)} {kind} {len(payload)} ".encode() + payload)
+        signature = self.write("signature", base64.b64decode(bundle["signatures"][0]["sig"]))
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pathlib.Path(key or self.key).with_suffix(".pem")),
+                        "-signature", signature, data], check=True, stdout=subprocess.DEVNULL)
+
+    def test_build(self):
+        plain = self.image(self.wasm)
+        self.assertEqual(plain.signatures, [])
+        image = self.image("--sign-key", self.key, self.wasm)
+        self.assertSigned(image)
+        # The signature belongs to the image, and does not change it
+        self.assertEqual(image.top, plain.top)
+        self.assertEqual(image.names[0], "index.json")
+        self.assertFalse(any(b"PRIVATE" in content for content in image.files.values()))
+        # With several platforms, it is for all of them
+        image = self.image("--sign-key", self.key, "--platform", "wasip1/wasm", "--platform", "wasip1/arm=" + self.aot,
+                           self.wasm)
+        self.assertEqual(image.top["mediaType"], ocre_image.INDEX)
+        self.assertSigned(image)
+
+    def test_cosign(self):
+        programs = self.directory / "bin"
+        programs.mkdir()
+        (programs / "cosign").write_text(COSIGN)
+        (programs / "cosign").chmod(0o755)
+        self.environment["PATH"] = f"{programs}:{self.environment['PATH']}"
+        self.assertSigned(self.image("--sign-with", "cosign", "--sign-key", self.key, self.wasm))
+        # Nothing goes to the public log
+        self.assertIn("--tlog-upload=false", (self.directory / "arguments").read_text())
+        for script in ("#!/bin/sh\n", COSIGN.replace("messageSignature", "other")):
+            (programs / "cosign").write_text(script)
+            self.fails("cannot read the signature of cosign", "build", "-t", "a", "-o", "x.tar", "--sign-with", "cosign",
+                       "--sign-key", self.key, self.wasm)
+
+    def test_errors(self):
+        output = self.directory / "a.tar"
+        build = ("build", "-t", "a", "-o", str(output), self.wasm)
+        build = (*build[:-1], "--sign-key")
+        for name, kind in (("large", ("EC", "-pkeyopt", "ec_paramgen_curve:P-384")), ("rsa", ("RSA",)),
+                           ("other", ("EC", "-pkeyopt", "ec_paramgen_curve:P-224"))):
+            with self.subTest(name):
+                self.fails("The key has to be of the type ECDSA P-256", *build,
+                           make_key(self.directory, name, kind), self.wasm)
+        # openssl says the reason before
+        result = self.run_tool(*build, str(self.directory / "none"), self.wasm)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.decode().endswith("\nocre-image: 'openssl' did not sign the image\n"), result.stderr)
+        self.fails("--sign-with needs --sign-key", "build", "-t", "a", "-o", str(output), "--sign-with", "openssl",
+                   self.wasm)
+        self.environment["PATH"] = str(self.directory)
+        self.fails("There is no program 'openssl', which has to sign the image", *build, self.key, self.wasm)
+        self.assertFalse(output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "it needs Python 3.11")
+    def test_from_file(self):
+        path = self.write("a.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = "key.key"\nsign-with = "openssl"')
+        self.assertSigned(Image(self.build("--from", path).stdout))
+        path = self.write("b.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign_key = "key.key"')
+        self.fails("there is no setting 'sign_key'", "build", "--from", path)
+        path = self.write("c.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = "key.key"\nsign-with = "gpg"')
+        self.fails("'sign-with' is openssl or cosign", "build", "--from", path)
+
+    def test_store(self):
+        path, images = str(self.directory / "a.tar"), self.directory / "images"
+        self.build("-t", "hello", "-o", path, "--sign-key", self.key, self.wasm)
+        self.run_tool("store", str(images), path)
+        stored, = images.glob("sha256-*/signature")
+        image = Image(pathlib.Path(path).read_bytes())
+        self.assertEqual(stored.read_bytes(), image.blob(image.json(image.signatures[0])["layers"][0]) + b"\0")
+        # The same, without the file in between. Each signature is a new one.
+        other = self.directory / "other"
+        self.build("-t", "hello", "--output-storage", str(other), "--sign-key", self.key, self.wasm)
+        stored, = other.glob("sha256-*/signature")
+        self.assertIn(b"dsseEnvelope", stored.read_bytes())
+
+    def push(self, **options):
+        registry = Registry(**options)
+        self.addCleanup(registry.close)
+        path = str(self.directory / "image.tar")
+        self.build("-t", f"{registry.host}/a/b:1", "-o", path, "--sign-key", self.key, self.wasm)
+        result = self.run_tool("push", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return registry, Image(pathlib.Path(path).read_bytes()), path
+
+    def test_push(self):
+        registry, image, _ = self.push(referrers=True)
+        self.assertEqual(registry.manifests["a/b:1"], image.blob(image.top))
+        entry = image.signatures[0]
+        self.assertEqual(registry.manifests["a/b:" + entry["digest"]], image.blob(entry))
+        tag = "a/b:" + image.top["digest"].replace(":", "-")
+        self.assertNotIn(tag, registry.manifests)
+
+    def test_push_to_old_registry(self):
+        registry, image, path = self.push()
+        tag = "a/b:" + image.top["digest"].replace(":", "-")
+        index = json.loads(registry.manifests[tag])
+        self.assertEqual([(entry["digest"], entry["artifactType"]) for entry in index["manifests"]],
+                         [(image.signatures[0]["digest"], ocre_image.BUNDLE)])
+        # Again, the list does not change. Another signature is added, and the first one stays.
+        self.assertEqual(self.run_tool("push", path).returncode, 0)
+        self.assertEqual(json.loads(registry.manifests[tag]), index)
+        self.build("-t", f"{registry.host}/a/b:1", "-o", path, "--sign-key", make_key(self.directory, "other"), self.wasm)
+        self.assertEqual(self.run_tool("push", path).returncode, 0)
+        entries = json.loads(registry.manifests[tag])["manifests"]
+        self.assertEqual(entries[0], index["manifests"][0])
+        self.assertEqual(len(entries), 2)
+        # Something else is there. It must not be lost.
+        registry.manifests[tag] = b"[]"
+        self.fails("has a list of the signatures that is not valid", "push", path)
+        self.assertEqual(registry.manifests[tag], b"[]")
+        registry.fail[("GET", "/manifests/")] = (500, b"", {})
+        self.fails("The list of the signatures cannot be read", "push", path)
+
+
 class Serve(Test):
     def start(self, *arguments):
         """Returns the addresses in the commands that it prints"""
@@ -953,7 +1119,7 @@ class Serve(Test):
 
         for path in ("", "v2/other/manifests/1.0", "v2/user/hello/manifests/3.0", "v2/user/hello/tags/x",
                      "v2/user/hello/blobs/sha256:" + "0" * 64, "v2/user/hello/blobs/..%2f..%2fetc%2fpasswd",
-                     "v2/user/hello/referrers/" + image.top["digest"]):
+                     "v2/other/referrers/" + image.top["digest"]):
             with self.subTest(path=path):
                 self.assertEqual(self.get(f"{host}/{path}")[0], 404)
         self.assertEqual(self.get(f"{host}/v2/user/hello/blobs/uploads/", "POST")[0], 501)
@@ -961,6 +1127,23 @@ class Serve(Test):
         # The port is used now
         self.fails("Choose another one with --port", "serve", "--address", "127.0.0.1", "--port", host.split(":")[1],
                    paths[0])
+
+    @unittest.skipUnless(shutil.which("openssl"), "it needs openssl")
+    def test_signature(self):
+        path = str(self.directory / "a.tar")
+        self.build("-t", "ghcr.io/user/hello:1.0", "-o", path, "--sign-key", make_key(self.directory), self.wasm)
+        image = Image(pathlib.Path(path).read_bytes())
+        process = self.start(path)
+        host = re.search(r"127\.0\.0\.1:\d+", process.stdout.readline())[0]
+        status, headers, content = self.get(f"{host}/v2/user/hello/referrers/{image.top['digest']}?artifactType=x")
+        self.assertEqual((status, headers["Content-Type"]), (200, ocre_image.INDEX))
+        entry, = json.loads(content)["manifests"]
+        self.assertEqual(entry["artifactType"], ocre_image.BUNDLE)
+        self.assertEqual(self.get(f"{host}/v2/user/hello/manifests/{entry['digest']}")[2],
+                         image.blob(image.signatures[0]))
+        # An image without a signature has an empty list
+        content = self.get(f"{host}/v2/user/hello/referrers/{entry['digest']}")[2]
+        self.assertEqual(json.loads(content)["manifests"], [])
 
     def test_errors(self):
         path = str(self.directory / "a.tar")
