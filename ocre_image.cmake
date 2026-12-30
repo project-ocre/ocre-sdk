@@ -8,55 +8,71 @@
 # OUTPUT   The file in the build directory. By default, the name of the target with .tar instead of .wasm
 # NEEDS    What the container needs, such as "led:/dev/led=pin,out"
 # ENV      Environment variables
-# OPTIONS  Any other options of "ocre-image build", such as --version 1.0
+# OPTIONS  Any other options of "ocre-image build", such as --version 1.0. A path begins in the source directory
 # CMD      The arguments of the program, if "ocre run" gives none. This is the last one: everything after it is for the
 #          program
 #
-# The image is a part of the default target. If the program is not, or has EXCLUDE_FROM_ALL, this builds it anyway.
+# The image is a part of the default target. If the program is not, or has EXCLUDE_FROM_ALL, this builds it anyway. It is
+# made again if the program or a file of the options changes.
 
 set(OCRE_IMAGE_TOOL ${CMAKE_CURRENT_LIST_DIR}/tools/ocre-image)
 
 function(ocre_image)
-    # The program can have an argument with the name of one of ours
-    set(options ${ARGV})
+    # A list of CMake cannot have every text, for example one with a ";" or only one "[". So the options are not a list,
+    # but the code of the command, where nothing between [==[ and ]==] has a meaning. After CMD, everything is for the
+    # program, also the name of one of ours.
+    set(key "")
+    set(options "")
     set(arguments "")
-    list(FIND options CMD position)
-    if(NOT position EQUAL -1)
-        list(SUBLIST options ${position} -1 arguments)
-        list(REMOVE_AT arguments 0)
-        list(SUBLIST options 0 ${position} options)
-    endif()
+    # The caller can have variables with these names
+    set(IMAGE_TARGET "")
+    set(IMAGE_NAME "")
+    set(IMAGE_OUTPUT "")
+    math(EXPR last "${ARGC} - 1")
+    foreach(i RANGE ${last})
+        set(value "${ARGV${i}}")
+        if(key STREQUAL "CMD")
+            string(APPEND arguments " [==[\n${value}]==]")
+        elseif(value MATCHES "^(TARGET|NAME|OUTPUT|NEEDS|ENV|OPTIONS|CMD)$")
+            set(key "${value}")
+        elseif(key MATCHES "^(TARGET|NAME|OUTPUT)$" AND IMAGE_${key} STREQUAL "")
+            set(IMAGE_${key} "${value}")
+        elseif(key STREQUAL "NEEDS")
+            string(APPEND options " --need [==[\n${value}]==]")
+        elseif(key STREQUAL "ENV")
+            string(APPEND options " --env [==[\n${value}]==]")
+        elseif(key STREQUAL "OPTIONS")
+            string(APPEND options " [==[\n${value}]==]")
+        else()
+            message(FATAL_ERROR "ocre_image() does not know '${value}'")
+        endif()
+    endforeach()
 
-    cmake_parse_arguments(IMAGE "" "TARGET;NAME;OUTPUT" "NEEDS;ENV;OPTIONS" ${options})
-
-    if(NOT IMAGE_TARGET OR NOT IMAGE_NAME OR IMAGE_UNPARSED_ARGUMENTS)
-        message(FATAL_ERROR "ocre_image() needs TARGET and NAME, and does not know '${IMAGE_UNPARSED_ARGUMENTS}'")
+    if(NOT IMAGE_TARGET OR NOT IMAGE_NAME)
+        message(FATAL_ERROR "ocre_image() needs TARGET and NAME")
     endif()
 
     if(NOT IMAGE_OUTPUT)
-        string(REGEX REPLACE "\\.wasm$" "" IMAGE_OUTPUT ${IMAGE_TARGET})
+        string(REGEX REPLACE "\\.wasm$" "" IMAGE_OUTPUT "${IMAGE_TARGET}")
         string(APPEND IMAGE_OUTPUT .tar)
     endif()
-
-    foreach(need ${IMAGE_NEEDS})
-        list(APPEND IMAGE_OPTIONS --need ${need})
-    endforeach()
-
-    foreach(variable ${IMAGE_ENV})
-        list(APPEND IMAGE_OPTIONS --env ${variable})
-    endforeach()
 
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
     cmake_path(ABSOLUTE_PATH IMAGE_OUTPUT BASE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} OUTPUT_VARIABLE output)
 
-    add_custom_command(
-        OUTPUT ${output}
-        COMMAND ${Python3_EXECUTABLE} ${OCRE_IMAGE_TOOL} build --tag ${IMAGE_NAME} --output ${output} ${IMAGE_OPTIONS}
-            $<TARGET_FILE:${IMAGE_TARGET}> ${arguments}
-        DEPENDS ${IMAGE_TARGET} ${OCRE_IMAGE_TOOL}
-        VERBATIM
-    )
+    # The depfile has the files that the options name, and the ones in their directories
+    cmake_language(EVAL CODE "
+        add_custom_command(
+            OUTPUT \"\${output}\"
+            COMMAND \"\${Python3_EXECUTABLE}\" \"\${OCRE_IMAGE_TOOL}\" build --tag \"\${IMAGE_NAME}\" --output \"\${output}\"
+                --depfile \"\${output}.d\" ${options} -- \"$<TARGET_FILE:${IMAGE_TARGET}>\" ${arguments}
+            DEPENDS \"\${IMAGE_TARGET}\" \"\${OCRE_IMAGE_TOOL}\"
+            DEPFILE \"\${output}.d\"
+            WORKING_DIRECTORY \"\${CMAKE_CURRENT_SOURCE_DIR}\"
+            VERBATIM
+        )
+    ")
 
     get_filename_component(target ${output} NAME)
     add_custom_target(${target}-image ALL DEPENDS ${output})

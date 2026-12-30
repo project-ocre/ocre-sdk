@@ -634,7 +634,7 @@ class Build(Test):
     def test_empty_values(self):
         """A script can have a variable that is not set"""
         for option, message in (("--sign-key", "--sign-key is empty"), ("-o", "--output is empty"),
-                                ("--output-storage", "--output-storage is empty"),
+                                ("--output-storage", "--output-storage is empty"), ("--depfile", "--depfile is empty"),
                                 ("--memory", "'' is not a size"), ("--runtime", "--runtime is ENGINE/INTERFACE"),
                                 ("--from", "")):
             with self.subTest(option=option):
@@ -744,6 +744,21 @@ class Build(Test):
             with unittest.mock.patch.object(ocre_image, "MAX_LAYER", limit), contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(ocre_image.main(arguments), status)
+
+    def test_depfile(self):
+        site = self.directory / "a site"
+        (site / "b").mkdir(parents=True)
+        (site / "b" / "$#").write_bytes(b"x")
+        output, depfile = str(self.directory / "a.tar"), self.directory / "a.d"
+        self.build("-t", "a", "-o", output, "--depfile", str(depfile), "--file", f"/x={site}", self.wasm)
+        escaped = str(site).replace(" ", "\\ ")
+        self.assertEqual(depfile.read_text(), f"{output}: {escaped} {escaped}/b {escaped}/b/$$\\# {self.wasm}\n")
+        self.fails("--depfile needs -o", "build", "-t", "a", "--depfile", str(depfile), self.wasm)
+        if sys.version_info >= (3, 11) and shutil.which("openssl"):
+            path = self.write("a.toml", b'tag = "a"\nprogram = "hello.wasm"\nsign-key = "key.key"')
+            key = make_key(self.directory)
+            self.build("--from", path, "-o", output, "--depfile", str(depfile))
+            self.assertEqual(depfile.read_text(), f"{output}: {path} {self.wasm} {key}\n")
 
     def test_arguments(self):
         """Everything after the file is for the program, whatever it is"""
@@ -1569,6 +1584,80 @@ class Main(Test):
             self.assertEqual(ocre_image.main(["push", "x"]), 130)
 
 
+@unittest.skipUnless(shutil.which("cmake"), "it needs CMake")
+class CMakeFunction(Test):
+    """The function in ocre_image.cmake, with a program that is already there, so without a compiler"""
+
+    def cmake(self, call, generator="Unix Makefiles"):
+        """Returns the output if it fails"""
+        source = self.directory / "a source (x)"
+        source.mkdir(exist_ok=True)
+        shutil.copy(self.wasm, source / "hello.wasm")
+        (source / "CMakeLists.txt").write_text(
+            f"cmake_minimum_required(VERSION 3.20.0)\nproject(test NONE)\ninclude({TOOLS.parent}/ocre_image.cmake)\n"
+            "add_executable(hello.wasm IMPORTED)\nset_target_properties(hello.wasm PROPERTIES IMPORTED_LOCATION "
+            f"\"${{CMAKE_CURRENT_SOURCE_DIR}}/hello.wasm\")\n{call}\n")
+        shutil.rmtree(source / "a build", ignore_errors=True)
+        result = subprocess.run(["cmake", "-G", generator, "-S", str(source), "-B", str(source / "a build")],
+                                env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return result.stdout.decode() if result.returncode else self.make(source)
+
+    def make(self, source):
+        result = subprocess.run(["cmake", "--build", str(source / "a build"), "-j2"], env=self.environment,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return result.stdout.decode() if result.returncode else None
+
+    def test_values(self):
+        """They arrive as they are, also what has a meaning for a list of CMake, for a shell or for Make"""
+        self.assertIsNone(self.cmake(r"""set(IMAGE_NAME other)
+            set(IMAGE_OUTPUT other)
+            ocre_image(TARGET hello.wasm NAME a NEEDS "a:/a=null,about=x; y"
+            "b:/b=null,about=x\\, y" ENV "A=1;2" "B=" "C=\"q\" \$HOME `x` %" OPTIONS --description ""
+            CMD "" "a b" "[x" "y]" "p;q" "" ENV NAME x "\${Y}" "")"""))
+        config = Image((self.directory / "a source (x)/a build/hello.tar").read_bytes()).config["config"]
+        self.assertEqual(config["Cmd"], ["", "a b", "[x", "y]", "p;q", "", "ENV", "NAME", "x", "${Y}", ""])
+        self.assertEqual(config["Env"], ["A=1;2", "B=", "C=\"q\" $HOME `x` %"])
+        self.assertEqual(config["Labels"], {
+            "org.opencontainers.image.description": "", "org.project-ocre.need.a": "/a=null,about=x; y",
+            "org.project-ocre.need.b": "/b=null,about=x\\, y"})
+
+    def check_files(self, generator):
+        """The image is made again if one of its files changes, is added or is removed, and only then"""
+        source = self.directory / "a source (x)"
+        (source / "web/a b").mkdir(parents=True)
+        (source / "web/a b/c d").write_bytes(b"1")
+        # A path that is not absolute begins where CMakeLists.txt is
+        self.assertIsNone(self.cmake("ocre_image(TARGET hello.wasm NAME a OPTIONS --file /web=web)", generator))
+        output = source / "a build/hello.tar"
+
+        def change_file():
+            (source / "web/a b/c d").write_bytes(b"22")
+
+        def change_program():
+            (source / "hello.wasm").write_bytes(WASM + b"other")
+
+        for change in (None, change_file, (source / "web/new").touch, (source / "web/a b/new").touch,
+                       (source / "web/new").unlink, change_program):
+            with self.subTest(change=change):
+                # Everything is old, so what the change does is newer than the image
+                for path in [source / "hello.wasm", source / "web", *(source / "web").rglob("*")]:
+                    os.utime(path, (time.time() - 100,) * 2)
+                before = output.read_bytes()
+                changed = output.stat().st_mtime_ns
+                if change:
+                    change()
+                self.assertIsNone(self.make(source))
+                self.assertEqual(output.stat().st_mtime_ns != changed, bool(change))
+                self.assertEqual(output.read_bytes() != before, bool(change))
+
+    def test_files_with_make(self):
+        self.check_files("Unix Makefiles")
+
+    @unittest.skipUnless(shutil.which("ninja"), "it needs Ninja")
+    def test_files_with_ninja(self):
+        self.check_files("Ninja")
+
+
 @unittest.skipUnless(shutil.which("cmake") and (WASI_SDK / "share/cmake/wasi-sdk.cmake").exists(),
                      "it needs CMake and the WASI SDK")
 class CMake(Test):
@@ -1616,7 +1705,7 @@ class CMake(Test):
 
     def test_errors(self):
         self.assertIn("needs TARGET and NAME", self.cmake("ocre_image(NAME hello)"))
-        self.assertIn("does not know 'NEED;x'", self.cmake("ocre_image(TARGET hello.wasm NEED x NAME hello)"))
+        self.assertIn("does not know 'NEED'", self.cmake("ocre_image(TARGET hello.wasm NEED x NAME hello)"))
         self.assertIn("The protocols are", self.cmake("ocre_image(TARGET hello.wasm NAME hello NEEDS a:/a=gpio)"))
 
 
