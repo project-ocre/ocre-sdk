@@ -7,22 +7,27 @@ set(CMAKE_VERBOSE_MAKEFILE TRUE)
 include(ExternalProject)
 include(${CMAKE_CURRENT_LIST_DIR}/wasi_sdk.cmake)
 
-make_directory(${CMAKE_CURRENT_BINARY_DIR}/dist)
+include(${CMAKE_CURRENT_LIST_DIR}/sample_images.cmake)
 
-# Each sample is a project of its own, because it is built for WebAssembly. The target has the name of the directory,
-# and so has the image, unless there is a second argument.
+# The programs are in dist, where the build of Ocre looks for them, and the images are in images
+make_directory(${CMAKE_CURRENT_BINARY_DIR}/dist)
+make_directory(${CMAKE_CURRENT_BINARY_DIR}/images)
+
+# Each sample is a project of its own, because it is built for WebAssembly. The target, the program and the image have the
+# name of the directory.
 function(ocre_sample directory)
     cmake_path(GET directory FILENAME name)
-    set(image ${name})
 
-    if(ARGN)
-        set(image ${ARGN})
-    endif()
-
+    # CMake does not know when a file of the other project changes, so this one always has to look
     ExternalProject_Add(${name}
         SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/${directory}
-        CMAKE_ARGS "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}" "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
-        INSTALL_COMMAND cp ${image}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
+        CMAKE_ARGS
+            "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}"
+            "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
+            "-DOCRE_IMAGE_TAG:STRING=${OCRE_IMAGE_TAG}"
+        BUILD_ALWAYS TRUE
+        INSTALL_COMMAND ${CMAKE_COMMAND} -E copy ${name}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
+        COMMAND ${CMAKE_COMMAND} -E copy ${name}.tar ${CMAKE_CURRENT_BINARY_DIR}/images
     )
 endfunction()
 
@@ -32,7 +37,7 @@ ocre_sample(samples/echo-server)
 ocre_sample(samples/filesystem)
 ocre_sample(samples/filesystem-full)
 ocre_sample(samples/hello-world)
-ocre_sample(samples/log_mirror_forwarder syslog_webserver)
+ocre_sample(samples/log_mirror_forwarder)
 ocre_sample(samples/messaging/publisher)
 ocre_sample(samples/messaging/subscriber)
 ocre_sample(samples/modbus-client)

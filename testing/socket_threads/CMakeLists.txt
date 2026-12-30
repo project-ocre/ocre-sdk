@@ -18,3 +18,11 @@ target_link_libraries(socket_threads.wasm
 
 # The test changes a socket while the library is in open()
 target_link_options(socket_threads.wasm PRIVATE -Wl,--wrap=open)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
+
+# There is no need for the network, because the library finds it in two places: /dev/network and /net
+ocre_image(TARGET socket_threads.wasm NAME ${OCRE_TESTING}/socket_threads:${OCRE_IMAGE_TAG}
+    OPTIONS ${OCRE_IMAGE_OPTIONS}
+        --description "Tests the library ocre_socket with threads. Give it the capability networking"
+)
