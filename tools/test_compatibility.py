@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+# @copyright Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check that the images of ocre-image work with the other tools and container engines.
+
+Everything runs in a container of Docker, except Docker itself. Check oci_tools.py for the tools and their versions.
+"""
+
+import argparse
+import contextlib
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+import oci_tools
+from oci_tools import (ARGUMENTS, COSIGN_SIGN, COSIGN_VERIFY, OLD_REGISTRY, OUTPUT, PASSWORD, PODMAN_RUN,
+                       PRIVATE_REGISTRY, REGISTRY, USER, docker)
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+
+box = None
+options = None
+
+
+def setUpModule():
+    global box  # pylint: disable=global-statement
+    box = oci_tools.Tools(options.downloads)
+    docker("cp", TOOLS / "ocre-image", f"{box.name}:/usr/local/bin/ocre-image")
+
+
+def tearDownModule():
+    if box and not options.keep:
+        box.remove()
+
+
+class CompatibilityTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        # Each test has other names, so no program can have the image already
+        self.name = f"{REGISTRY}/test/{self._testMethodName}:1"
+        self.file = f"{self._testMethodName}.tar"
+
+    def build(self, more="", name=None, arguments=ARGUMENTS):
+        """Returns the digest"""
+        return box.run(f"ocre-image build -t {name or self.name} -o {self.file} {more} args.wasm {arguments}").split()[-1]
+
+    def push(self, more="", name=None):
+        digest = self.build(more, name)
+        box.run(f"ocre-image push {self.file}")
+        return digest
+
+    def check_program(self, command):
+        self.assertIn(OUTPUT, box.run(command))
+
+    def check_podman(self, name):
+        self.check_program(f"{PODMAN_RUN} --pull never {name}")
+
+
+class Podman(CompatibilityTest):
+    """Podman with crun, which uses WasmEdge"""
+
+    def test_pull(self):
+        self.push()
+        box.run(f"podman pull {self.name}")
+        self.check_podman(self.name)
+
+    def test_pull_gzip(self):
+        self.push("--compression gzip")
+        box.run(f"podman pull {self.name}")
+        self.check_podman(self.name)
+
+    def test_load(self):
+        self.build()
+        box.run(f"podman load -i {self.file}")
+        self.check_podman(self.name)
+
+    def test_file_with_signature(self):
+        """'podman load' refuses a file with more than the image, and 'podman pull' does not"""
+        self.build("--sign-key key.pem")
+        box.run(f"podman pull oci-archive:{self.file}:1")
+        self.check_podman(self.name)
+
+    def test_several_platforms(self):
+        self.push("--platform wasip1/wasm --platform wasip1/arm/v8m=args.aot")
+        box.run(f"podman pull --platform wasip1/wasm {self.name}")
+        self.check_podman(self.name)
+
+    def test_other_files(self):
+        self.push("--file /web=web")
+        box.run(f"podman pull {self.name}")
+        files = box.run(f"podman create --name files {self.name} > /dev/null && podman export files | tar tv")
+        self.addCleanup(box.run, "podman rm files")
+        self.assertRegex(files, r"(?m)^-r\S+ .* web/index\.html$")
+        # A link becomes the file
+        self.assertRegex(files, r"(?m)^-r\S+ .* web/start\.html$")
+
+    def test_settings(self):
+        self.push("--env MODE=auto --label a=b --expose 80 --volume /data --version 1.2")
+        box.run(f"podman pull {self.name}")
+        config = json.loads(box.run(f"podman image inspect {self.name}"))[0]["Config"]
+        self.assertIn("MODE=auto", config["Env"])
+        self.assertEqual("b", config["Labels"]["a"])
+        self.assertEqual("1.2", config["Labels"]["org.opencontainers.image.version"])
+        self.assertEqual({"80/tcp": {}}, config["ExposedPorts"])
+        self.assertEqual({"/data": {}}, config["Volumes"])
+        self.assertEqual(["one", "two words"], config["Cmd"])
+
+
+class Docker(CompatibilityTest):
+    """Docker does not run WebAssembly without other programs, so this only reads and sends the images"""
+
+    def load(self, more=""):
+        self.build(more)
+        with tempfile.TemporaryDirectory() as directory:
+            docker("cp", f"{box.name}:/work/{self.file}", directory)
+            docker("load", "-i", f"{directory}/{self.file}")
+        image = json.loads(docker("image", "inspect", self.name))[0]
+        docker("rmi", self.name)
+        return image
+
+    def test_load(self):
+        for more in ("", "--compression gzip", "--sign-key key.pem"):
+            with self.subTest(more):
+                image = self.load(more)
+                self.assertEqual("wasip1", image["Os"])
+                self.assertEqual("wasm", image["Architecture"])
+                self.assertEqual(["/args.wasm"], image["Config"]["Entrypoint"])
+                self.assertEqual(["one", "two words"], image["Config"]["Cmd"])
+
+    def test_push_a_file_of_docker(self):
+        """What 'docker save' writes can be sent with ocre-image"""
+        name = f"{REGISTRY}/test/docker-build:1"
+        with tempfile.TemporaryDirectory() as directory:
+            for file in ("args.wasm", "Containerfile", "web"):
+                docker("cp", f"{box.name}:/work/{file}", directory)
+            docker("build", "-q", "--platform", "wasip1/wasm", "--provenance=false", "-t", name, "-f",
+                   f"{directory}/Containerfile", directory)
+            self.addCleanup(docker, "rmi", name)
+            docker("save", "-o", f"{directory}/docker.tar", name)
+            docker("cp", f"{directory}/docker.tar", f"{box.name}:/work/docker.tar")
+        box.run(f"ocre-image push docker.tar && podman pull --platform wasip1/wasm {name}")
+        self.check_podman(name)
+
+
+class Containerd(CompatibilityTest):
+    """containerd, with the shim for wasmtime"""
+
+    def check_run(self):
+        self.addCleanup(box.run, f"ctr images rm {self.name}")
+        self.check_program("ctr run --rm --snapshotter native --platform wasip1/wasm "
+                           f"--runtime io.containerd.wasmtime.v1 {self.name} test")
+
+    def test_pull(self):
+        digest = self.push()
+        box.run(f"ctr images pull --local --plain-http --snapshotter native --platform wasip1/wasm {self.name}")
+        self.assertIn(digest, box.run(f"ctr images ls name=={self.name}"))
+        self.check_run()
+
+    def test_import(self):
+        for more in ("", "--compression gzip", "--sign-key key.pem"):
+            with self.subTest(more):
+                digest = self.build(more)
+                box.run(f"ctr images import --local --snapshotter native --platform wasip1/wasm {self.file}")
+                self.assertIn(digest, box.run(f"ctr images ls name=={self.name}"))
+                self.check_run()
+
+
+class OtherTools(CompatibilityTest):
+    def test_skopeo(self):
+        """Copy a file to a registry and back. The image stays the same."""
+        for more in ("", "--compression gzip", "--sign-key key.pem"):
+            with self.subTest(more):
+                digest = self.build(more)
+                box.run(f"skopeo copy --preserve-digests oci-archive:{self.file}:1 docker://{self.name} && rm -f back.tar && "
+                        f"skopeo copy --preserve-digests docker://{self.name} oci-archive:back.tar:1")
+                self.assertEqual(digest, box.run(
+                    f"skopeo inspect --override-os wasip1 --override-arch wasm --format '{{{{.Digest}}}}' "
+                    f"docker://{self.name}").strip())
+                self.assertIn(digest, box.run("tar xOf back.tar index.json"))
+
+    def test_push_a_file_of_skopeo(self):
+        digest = self.push()
+        other = f"{REGISTRY}/test/skopeo-file:1"
+        box.run(f"rm -f back.tar; skopeo copy --preserve-digests docker://{self.name} oci-archive:back.tar:1 && "
+                f"ocre-image push back.tar {other}")
+        self.assertEqual(digest, box.run(f"oras resolve --plain-http {other}").strip())
+
+    def test_push_a_file_of_podman(self):
+        box.run(f"podman build --platform wasip1/wasm -t {self.name} . && rm -f podman.tar && "
+                f"podman save --format oci-archive -o podman.tar {self.name} && "
+                f"ocre-image push podman.tar {self.name} && podman rmi -f {self.name} && podman pull {self.name}")
+        self.check_podman(self.name)
+
+    def test_oras(self):
+        """A copy with everything that belongs to the image, from the file and from the registry"""
+        digest = self.push("--sign-key key.pem")
+        for number, source in enumerate((f"--from-plain-http {self.name}", f"--from-oci-layout {self.file}:1")):
+            with self.subTest(source):
+                other = f"{REGISTRY}/test/oras-copy:{number}"
+                box.run(f"oras copy -r --to-plain-http {source} {other}")
+                self.assertEqual(digest, box.run(f"oras resolve --plain-http {other}").strip())
+                box.run(f"{COSIGN_VERIFY} {other}")
+
+    def test_oras_platforms(self):
+        self.push("--platform wasip1/wasm --platform wasip1/arm/v8m=args.aot")
+        for platform in ("wasip1/wasm", "wasip1/arm/v8m"):
+            config = json.loads(box.run(
+                f"oras manifest fetch-config --plain-http --platform {platform} {self.name}"))
+            self.assertEqual(platform.split("/"), [config[key] for key in ("os", "architecture", "variant")
+                                                   if key in config])
+
+    def test_artifact(self):
+        """wkg and oras get the program back"""
+        self.build("--artifact", arguments="")
+        box.run(f"ocre-image push {self.file} && rm -rf wkg.wasm oras && "
+                f"wkg oci pull --insecure {REGISTRY} {self.name} -o wkg.wasm && cmp args.wasm wkg.wasm && "
+                f"oras pull --plain-http -o oras {self.name} && cmp args.wasm oras/args.wasm")
+
+
+class Signatures(CompatibilityTest):
+    def test_cosign_verifies(self):
+        """Also with a registry that does not know what refers to an image"""
+        for registry in (REGISTRY, OLD_REGISTRY):
+            for more in ("--sign-key key.pem", "--sign-key import-cosign.key --sign-with cosign"):
+                with self.subTest(registry=registry, more=more):
+                    name = f"{registry}/test/{'cosign' if 'cosign' in more else 'openssl'}:1"
+                    digest = self.push(more, name)
+                    self.assertIn(digest, box.run(f"{COSIGN_VERIFY} {name}"))
+
+    def test_other_key(self):
+        box.run("[ -f other.key ] || cosign generate-key-pair --output-key-prefix other")
+        self.push("--sign-key other.key --sign-with cosign")
+        box.fails(f"{COSIGN_VERIFY} {self.name}")
+
+    def test_cosign_signs(self):
+        """An image that was already in the registry"""
+        self.push()
+        box.fails(f"{COSIGN_VERIFY} {self.name}")
+        box.run(f"{COSIGN_SIGN} {self.name} && {COSIGN_VERIFY} {self.name}")
+
+
+class Registries(CompatibilityTest):
+    def test_registry_of_docker(self):
+        name = f"{OLD_REGISTRY}/test/image:1"
+        self.push(name=name)
+        box.run(f"podman pull {name}")
+        self.check_podman(name)
+
+    def test_logins(self):
+        """The logins that Podman, Docker and oras have saved, and the one of the command"""
+        name = f"{PRIVATE_REGISTRY}/test/image:1"
+        self.build(name=name)
+        push = f"ocre-image push {self.file} {name}"
+        box.run("rm -rf /root/.docker /run/user/0/containers /run/containers/0/auth.json")
+        self.assertIn("password", box.fails(push))
+        box.run(f"echo '{PASSWORD}' | {push.replace('push', f'push -u {USER} --password-stdin')}")
+        # Docker is not in the container, and oras writes the same file
+        for command, file in (("podman login --authfile /run/user/0/containers/auth.json", "podman"),
+                              ("oras login --plain-http", "docker")):
+            with self.subTest(file):
+                box.run("rm -rf /root/.docker /run/user/0/containers; mkdir -p /run/user/0/containers")
+                box.run(f"echo '{PASSWORD}' | {command} -u {USER} --password-stdin {PRIVATE_REGISTRY}")
+                box.run(f"XDG_RUNTIME_DIR=/run/user/0 {push}")
+
+    @contextlib.contextmanager
+    def serve(self):
+        box.start_server(f"ocre-image serve --address 127.0.0.1 --port 5160 {self.file}", "serve")
+        try:
+            box.wait_for_server("127.0.0.1:5160")
+            yield "127.0.0.1:5160/test/served:1"
+        finally:
+            box.run("pkill -f 'ocre-image serve'")
+
+    def test_serve(self):
+        digest = self.build("--sign-key key.pem", f"{REGISTRY}/test/served:1")
+        with self.serve() as name:
+            box.run(f"podman pull --tls-verify=false {name}")
+            self.check_podman(name)
+            box.run(f"rm -f back.tar; skopeo copy --preserve-digests --src-tls-verify=false docker://{name} oci-archive:back.tar:1")
+            self.assertIn(digest, box.run("tar xOf back.tar index.json"))
+            self.assertEqual(digest, box.run(f"oras resolve --plain-http {name}").strip())
+            box.run(f"{COSIGN_VERIFY} {name}")
+            box.run(f"ctr images pull --local --plain-http --snapshotter native --platform wasip1/wasm {name}")
+            self.addCleanup(box.run, f"ctr images rm {name}")
+
+    def test_serve_artifact(self):
+        self.build("--artifact", f"{REGISTRY}/test/served:1", arguments="")
+        with self.serve() as name:
+            box.run(f"rm -f wkg.wasm; wkg oci pull --insecure 127.0.0.1:5160 {name} -o wkg.wasm && "
+                    "cmp args.wasm wkg.wasm")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tests", nargs="*", help="such as Podman or Podman.test_pull. By default all")
+    parser.add_argument("--downloads", default=TOOLS.parent / "build/oci-tools", help="where the tools are kept")
+    parser.add_argument("--keep", action="store_true", help="do not remove the container")
+    options = parser.parse_args()
+    unittest.main(argv=[sys.argv[0], "-v", *options.tests])
