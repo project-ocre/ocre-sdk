@@ -66,6 +66,7 @@
 #define WASI(condition) CHECK(condition)
 #else
 #include <signal.h>
+#include <sys/resource.h>
 #define WASI(condition)
 #endif
 
@@ -173,13 +174,15 @@ static void close_pair(const int pair[2])
     close(pair[1]);
 }
 
+#define MAX_SOCKETS 2048
+
 /* As many sockets as there can be. If a function forgets to close a file, there are fewer. */
 static int count_sockets(void)
 {
-    static int fds[2048];
+    static int fds[MAX_SOCKETS];
     int count = 0;
 
-    while (count < 2048 && (fds[count] = socket(AF_INET, SOCK_STREAM, 0)) >= 0)
+    while (count < MAX_SOCKETS && (fds[count] = socket(AF_INET, SOCK_STREAM, 0)) >= 0)
     {
         count++;
     }
@@ -1312,6 +1315,16 @@ int main(int argc, char *argv[])
                       : access("/dev/network", F_OK) ? "/net" : "/dev/network"));
 #else
     signal(SIGPIPE, SIG_IGN);
+
+    /* In Ocre, there are always fewer than this. Here, the system can allow more, and then count_sockets() does not find the
+     * limit. */
+    struct rlimit limit;
+    CHECK(!getrlimit(RLIMIT_NOFILE, &limit));
+    if (limit.rlim_cur > MAX_SOCKETS)
+    {
+        limit.rlim_cur = MAX_SOCKETS;
+        CHECK(!setrlimit(RLIMIT_NOFILE, &limit));
+    }
 #endif
 
     const int count = count_sockets();
