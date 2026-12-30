@@ -120,7 +120,7 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 | `--artifact` | A [Wasm OCI Artifact](https://tag-runtime.cncf.io/wgs/wasm/deliverables/wasm-oci-artifact/) instead. It has no place for arguments, needs and other settings |
 | `--from FILE.toml` | [Options from a file](#options-from-a-file) |
 
-The same options and files always give the same bytes, so also the same digest. Only with `--compression gzip`, it also depends on the version of zlib. The time in the image is 1970, or the one in the environment variable `SOURCE_DATE_EPOCH`, in seconds.
+The same options and files always give the same bytes, so also the same digest. Only with `--compression gzip`, it also depends on the version of zlib. A [signature](#sign-an-image) is different each time, so then the file is too, but the digest of the image is not. The time in the image is 1970, or the one in the environment variable `SOURCE_DATE_EPOCH`, in seconds.
 
 ### Needs
 

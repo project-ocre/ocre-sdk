@@ -441,6 +441,29 @@ class Build(Test):
         names = [line.partition("=")[0] for line in (images / "names").read_text().splitlines()]
         self.assertEqual(names, ["b:latest", "a:latest"])
 
+    @unittest.skipUnless(os.name == "posix", "it needs flock()")
+    def test_storage_is_locked(self):
+        """The files of an image and its name belong together, so nobody else writes them at the same time"""
+        import fcntl
+        images = self.directory / "images"
+        replace = os.replace
+        locked = {}
+
+        def check(source, target):
+            directory = os.open(images, os.O_RDONLY)
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked[os.path.basename(target)] = False
+            except BlockingIOError:
+                locked[os.path.basename(target)] = True
+            finally:
+                os.close(directory)
+            replace(source, target)
+
+        with unittest.mock.patch.object(ocre_image.os, "replace", check), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ocre_image.main(["build", "--output-storage", str(images), "-t", "a", self.wasm]), 0)
+        self.assertEqual({name for name, state in locked.items() if state}, {"manifest", "config", "info", "names"})
+
     def foreign(self, *layers, pack=None, index=None, config=None, **more):
         """The file of an image as another program could write it. The layers are lists of names, or of
         tarfile.TarInfo, with contents, or the bytes of the file. The index has the fields for its entry."""
@@ -520,6 +543,8 @@ class Build(Test):
                 ("is not NAME=VALUE", self.foreign(config={"Cmd": ["/hello.wasm"], "Env": ["A"]})),
                 ("257 entries", self.foreign(config={"Cmd": ["/hello.wasm"] * 257})),
                 ("absolute path of a directory", self.foreign(config={"Cmd": ["/hello.wasm"], "Volumes": {"a": {}}})),
+                ("has a NUL character", self.foreign(config={"Cmd": ["/hello.wasm"], "Env": ["A=B\0size=0"]})),
+                ("has a NUL character", self.foreign(config={"Cmd": ["/hello.wasm"], "Labels": {"a\0b": "c"}})),
                 ("has no file", self.foreign([self.link("hello.wasm", "hello.wasm")])),
                 ("is a link to nothing", self.foreign([self.link("hello.wasm", "x", tarfile.LNKTYPE)])),
                 ("is a device", self.foreign([("hello.wasm", WASM), self.link("x", "", tarfile.FIFOTYPE)])),
@@ -534,6 +559,10 @@ class Build(Test):
                 ("is not a valid image", self.foreign(pack=lambda data: gzip.compress(data)[:-9]))):
             with self.subTest(message=message):
                 self.fails(message, "store", str(self.directory / "images"), path)
+        # The limit of the documents, which "build" has too
+        with unittest.mock.patch.object(ocre_image, "MAX_DOCUMENT", 1 << 20):
+            large = self.foreign(config={"Cmd": ["/hello.wasm"], "Env": ["A=" + "x" * 65536]})
+        self.fails("The limit of Ocre is 65536", "store", str(self.directory / "images"), large)
         self.assertFalse((self.directory / "images").exists())
         # A small file can become very large
         with unittest.mock.patch.object(ocre_image, "MAX_LAYER", 1000):
@@ -733,8 +762,10 @@ class Build(Test):
             (site / str(i) / "x").write_bytes(b"")
         self.assertIn(b"has 4096 files", self.build("-t", "a", "--file", f"/w={site}", self.wasm).stderr)
         (site / "x").write_bytes(b"")
-        self.fails("there are 4097 files. The limit of Ocre is 4096", "build", "-t", "a", "--file", f"/w={site}",
-                   self.wasm)
+        self.fails("there are more than 4096 files", "build", "-t", "a", "--file", f"/w={site}", self.wasm)
+        # It does not look at the rest of the files
+        with self.assertRaisesRegex(ocre_image.ImageError, "more than 4096 files"):
+            ocre_image.list_files([ocre_image.tar([(str(i), b"", 0o644) for i in range(4097)])[:-1024] + b"wrong" * 1000])
 
         # The program and the files together. The real limit would need a lot of memory.
         size = len(ocre_image.tar([("hello.wasm", WASM + b"program", 0o755), ("a", bytes(3000), 0o644)]))
@@ -754,6 +785,19 @@ class Build(Test):
         escaped = str(site).replace(" ", "\\ ")
         self.assertEqual(depfile.read_text(), f"{output}: {escaped} {escaped}/b {escaped}/b/$$\\# {self.wasm}\n")
         self.fails("--depfile needs -o", "build", "-t", "a", "--depfile", str(depfile), self.wasm)
+        # No file is lost, also not with another name
+        before = pathlib.Path(output).read_bytes()
+        (self.directory / "link").symlink_to(output)
+        os.link(self.wasm, self.directory / "hard")
+        for message, path in (("No such file", "none/a.d"), ("cannot be the output", "hello.wasm"),
+                              ("cannot be the output", "hard"), ("are the same file", "a.tar"),
+                              ("are the same file", "link")):
+            with self.subTest(path=path):
+                self.fails(message, "build", "-t", "b", "-o", output, "--depfile", str(self.directory / path), self.wasm)
+                self.assertEqual(pathlib.Path(output).read_bytes(), before)
+        self.assertEqual(pathlib.Path(self.wasm).read_bytes(), WASM + b"program")
+        self.fails("are the same file", "build", "-t", "b", "-o", str(self.directory / "new"), "--depfile",
+                   str(self.directory / "new"), self.wasm)
         if sys.version_info >= (3, 11) and shutil.which("openssl"):
             path = self.write("a.toml", b'tag = "a"\nprogram = "hello.wasm"\nsign-key = "key.key"')
             key = make_key(self.directory)
@@ -1613,9 +1657,10 @@ class CMakeFunction(Test):
             set(IMAGE_OUTPUT other)
             ocre_image(TARGET hello.wasm NAME a NEEDS "a:/a=null,about=x; y"
             "b:/b=null,about=x\\, y" ENV "A=1;2" "B=" "C=\"q\" \$HOME `x` %" OPTIONS --description ""
-            CMD "" "a b" "[x" "y]" "p;q" "" ENV NAME x "\${Y}" "")"""))
+            CMD "" "a b" "[x" "y]" "p;q" "" ENV NAME x "\${Y}" "" "a]==]b" "]==" "]===]==]" "]=")"""))
         config = Image((self.directory / "a source (x)/a build/hello.tar").read_bytes()).config["config"]
-        self.assertEqual(config["Cmd"], ["", "a b", "[x", "y]", "p;q", "", "ENV", "NAME", "x", "${Y}", ""])
+        self.assertEqual(config["Cmd"], ["", "a b", "[x", "y]", "p;q", "", "ENV", "NAME", "x", "${Y}", "",
+                                         "a]==]b", "]==", "]===]==]", "]="])
         self.assertEqual(config["Env"], ["A=1;2", "B=", "C=\"q\" $HOME `x` %"])
         self.assertEqual(config["Labels"], {
             "org.opencontainers.image.description": "", "org.project-ocre.need.a": "/a=null,about=x; y",

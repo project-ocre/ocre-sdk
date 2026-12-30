@@ -829,6 +829,13 @@ def list_files(layers):
     files = {}
     count = 0
 
+    def add_one():
+        # Not only at the end, because each file is compared with the ones before
+        nonlocal count
+        count += 1
+        if count > MAX_FILES:
+            raise ImageError(f"With the directories, there are more than {MAX_FILES} files. This is the limit of Ocre")
+
     def remove(path, itself, layer):
         for name in [name for name, file in files.items() if file.added < layer and
                      (name.startswith(path + "/" if path else "") or itself and name == path)]:
@@ -836,21 +843,20 @@ def list_files(layers):
 
     def add_parents(path, layer):
         """Returns the nearest one that was there"""
-        nonlocal count
         while path := os.path.dirname(path):
             if path in files:
                 if is_directory(files[path]):
                     files[path] = files[path]._replace(added=layer)
                 return path
             files[path] = File(None, layer, layer)
-            count += 1
+            add_one()
         return None
 
     for number, layer in enumerate(layers):
         # The usual mode would also read a compressed one
         with tarfile.open(fileobj=io.BytesIO(layer), mode="r:") as archive:
             for member in archive:
-                count += 1
+                add_one()
                 if member.issparse() or not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
                     raise ImageError(f"'{printable(member.name)}' is a device, a named pipe or a sparse file")
                 path = clean_path(member.name)[1:]
@@ -878,8 +884,6 @@ def list_files(layers):
         above = add_parents(path, 0)
         if above and not is_directory(files[above]):
             raise ImageError(f"'/{printable(above)}' is not a directory, so '/{printable(path)}' cannot be in it")
-    if count > MAX_FILES:
-        raise ImageError(f"With the directories, there are {count} files. The limit of Ocre is {MAX_FILES}")
     return files, count
 
 
@@ -952,6 +956,10 @@ def describe(config, layers):
                if key.startswith(NEED) and value]
     fields += [("label", f"{key}={value}") for key, value in labels.items()
                if not key.startswith(NEED) and key not in (OCRE + "runtime", OCRE + "aot")]
+    for field, value in fields:
+        if "\0" in str(value):
+            # It is the end of a field
+            raise ImageError(f"'{printable(str(value))}' has a NUL character")
     return b"".join(f"{field}={value}\0".encode() for field, value in fields)
 
 
@@ -980,25 +988,31 @@ def read_layer(data, media_type):
 
 def read_image(layout, image, platform):
     """The files for the storage, and the layers"""
+    def document(digest):
+        data = layout.blobs[digest]
+        if len(data) > MAX_DOCUMENT:
+            raise ImageError(f"It has settings with {len(data)} bytes. The limit of Ocre is {MAX_DOCUMENT}")
+        return data
+
     digest = image["digest"]
     files = {}
-    bundles = [layout.blobs[json.loads(layout.blobs[entry["digest"]])["layers"][0]["digest"]]
+    bundles = [document(json.loads(document(entry["digest"]))["layers"][0]["digest"])
                for entry in layout.referrers_of(digest) if entry["artifactType"] == BUNDLE]
     if bundles:
         files["signature"] = b"".join(bundle + b"\0" for bundle in bundles)
-    index = json.loads(layout.blobs[digest])
+    index = json.loads(document(digest))
     if "manifests" in index:
-        files["index"] = layout.blobs[digest]
+        files["index"] = document(digest)
         image = choose_image(index, platform)
         if not image:
             raise ImageError(f"It has no program for the platform {platform}. Use --platform")
-    files["manifest"] = layout.blobs[image["digest"]]
+    files["manifest"] = document(image["digest"])
     manifest = json.loads(files["manifest"])
     if manifest["config"]["mediaType"] == WASM_CONFIG:
         raise ImageError("It is a Wasm OCI Artifact. Ocre can load it, but it cannot be stored here")
     if len(manifest["layers"]) > MAX_LAYERS:
         raise ImageError(f"It has {len(manifest['layers'])} layers. The limit of Ocre is {MAX_LAYERS}")
-    files["config"] = layout.blobs[manifest["config"]["digest"]]
+    files["config"] = document(manifest["config"]["digest"])
     config = json.loads(files["config"])
     if "manifests" in index and platform_of(image.get("platform") or {}) not in ("", platform_of(config)):
         raise ImageError("The index has another platform than the image")
@@ -1023,15 +1037,15 @@ def store(layout, image, name, directory, platform="wasip1/wasm"):
     os.makedirs(os.path.join(directory, "layers"), exist_ok=True)
     for layer in layers:
         write_file(os.path.join(directory, "layers", digest_of(layer).partition(":")[2]), layer)
-    for file, data in files.items():
-        write_file(os.path.join(target, file), data)
 
-    # A build can store several images at the same time, and all their names are in the same file. Windows does not have
-    # this module.
+    # A build can store several images at the same time, and all their names are in the same file. It can also be the same
+    # image for two platforms, and then all its files have to be from the same one. Windows does not have this module.
     import fcntl
     lock = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        for file, data in files.items():
+            write_file(os.path.join(target, file), data)
         path = os.path.join(directory, "names")
         lines = []
         if os.path.exists(path):
@@ -1103,6 +1117,12 @@ def read_options(options):
                 setattr(options, name, value)
 
 
+def is_same_file(path, other):
+    """Also with another name, or if there is none yet"""
+    return os.path.realpath(path) == os.path.realpath(other) or \
+        os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)
+
+
 def write_depfile(path, output, inputs):
     """What a build system has to look at, in the format of Make"""
     names = [re.sub("([ #])", r"\\\1", os.path.abspath(name)).replace("$", "$$") for name in (output, *inputs)]
@@ -1133,11 +1153,15 @@ def command_build(options):
         sys.stdout.buffer.write(layout.to_bytes())
         sys.stdout.buffer.flush()
     else:
-        if os.path.exists(options.output) and any(os.path.samefile(options.output, path) for path in options.inputs):
-            raise ImageError(f"'{options.output}' is also a file for the image, so it cannot be the output")
-        write_file(options.output, layout.to_bytes())
+        for output in filter(None, (options.output, options.depfile)):
+            if any(is_same_file(output, path) for path in options.inputs):
+                raise ImageError(f"'{output}' is also a file for the image, so it cannot be the output")
         if options.depfile:
+            if is_same_file(options.depfile, options.output):
+                raise ImageError("-o and --depfile are the same file")
+            # First this one. If it fails, the old image stays.
             write_depfile(options.depfile, options.output, options.inputs)
+        write_file(options.output, layout.to_bytes())
     for note in notes:
         print("Note:", note, file=sys.stderr)
     print(digest, file=sys.stderr if to_stdout else sys.stdout)
