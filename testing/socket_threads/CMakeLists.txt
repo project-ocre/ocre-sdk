@@ -15,3 +15,6 @@ target_link_libraries(socket_threads.wasm
     PRIVATE
     ocre_socket
 )
+
+# The test changes a socket while the library is in open()
+target_link_options(socket_threads.wasm PRIVATE -Wl,--wrap=open)

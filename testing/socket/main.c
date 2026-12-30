@@ -32,6 +32,9 @@
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __wasi__
+#include <wasi/api.h>
+#endif
 
 #define CHECK(condition)                                                              \
     do                                                                                \
@@ -951,6 +954,135 @@ TEST test_files(const char *directory)
 }
 #endif
 
+#ifdef __wasi__
+
+/* connect(), bind() and listen() can wait in open(), and another thread can change the socket at this moment. With the
+ * linker option --wrap, the library calls this function instead. So the change always happens exactly there, also
+ * without threads. */
+static void (*during_open)(int fd);
+static int changed_fd;
+
+int __real_open(const char *path, int flags, ...);
+
+int __wrap_open(const char *path, int flags, ...)
+{
+    if (during_open)
+    {
+        during_open(changed_fd);
+    }
+
+    return __real_open(path, flags);
+}
+
+static void set_timeout(int fd)
+{
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &(struct timeval){.tv_usec = 50000}, sizeof(struct timeval));
+}
+
+static void set_nonblock(int fd)
+{
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+}
+
+static void clear_nonblock(int fd)
+{
+    fcntl(fd, F_SETFL, 0);
+}
+
+/* Without this, the next function that has to wait would never end */
+static bool is_file_nonblock(int fd)
+{
+    __wasi_fdstat_t stat;
+
+    return !__wasi_fd_fdstat_get(fd, &stat) && (stat.fs_flags & __WASI_FDFLAGS_NONBLOCK);
+}
+
+TEST test_change_during_open(void)
+{
+    static void (*const changes[])(int fd) = {set_timeout, set_nonblock};
+    uint16_t port;
+    char byte;
+    const int server = start_server(&port);
+
+    CHECK(server >= 0);
+
+    for (int i = 0; i < 2; i++)
+    {
+        const int flag = i ? O_NONBLOCK : 0;
+
+        changed_fd = socket(AF_INET, SOCK_STREAM, 0);
+        during_open = changes[i];
+        CHECK(!connect(changed_fd, LOCAL(port)));
+        during_open = NULL;
+        CHECK((fcntl(changed_fd, F_GETFL) & O_NONBLOCK) == flag && is_file_nonblock(changed_fd));
+        CHECK(FAILS(recv(changed_fd, &byte, 1, 0), EAGAIN));
+        CHECK(!close(changed_fd) && !close(accept(server, NULL, NULL)));
+
+        /* With bind(), and then with listen(), which looks for a free port */
+        for (int j = 0; j < 2; j++)
+        {
+            const uint16_t own_port = j ? 0 : closed_port();
+
+            changed_fd = socket(AF_INET, SOCK_STREAM, 0);
+            during_open = changes[i];
+            CHECK(!bind(changed_fd, ADDRESS(INADDR_ANY, own_port)) && !listen(changed_fd, 1));
+            during_open = NULL;
+            CHECK((fcntl(changed_fd, F_GETFL) & O_NONBLOCK) == flag && is_file_nonblock(changed_fd));
+            CHECK(FAILS(accept(changed_fd, NULL, NULL), EAGAIN));
+            CHECK(!close(changed_fd));
+        }
+    }
+
+    /* The opposite: the socket has to wait again */
+    changed_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    during_open = clear_nonblock;
+    CHECK(FAILS(connect(changed_fd, LOCAL(port)), EINPROGRESS));
+    during_open = NULL;
+    CHECK(!(fcntl(changed_fd, F_GETFL) & O_NONBLOCK) && !is_file_nonblock(changed_fd));
+    CHECK(!close(changed_fd) && !close(accept(server, NULL, NULL)) && !close(server));
+
+    return 0;
+}
+
+/* After a connection that failed, the program can change its mind before it tries again. The name does not exist, and this
+ * is only known after connect(), also if the server would be on the same computer. */
+TEST test_change_before_retry(void)
+{
+    static void (*const changes[])(int fd) = {clear_nonblock, set_nonblock};
+    struct addrinfo *list;
+    uint16_t port;
+    const int server = start_server(&port);
+
+    CHECK(server >= 0 && !lookup("one.invalid", "80", AF_UNSPEC, 0, &list));
+
+    for (int i = 0; i < 2; i++)
+    {
+        const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+
+        CHECK(FAILS(connect(fd, list->ai_addr, list->ai_addrlen), EINPROGRESS));
+        CHECK(wait_for(fd, POLLOUT));
+        CHECK(get_int(fd, SOL_SOCKET, SO_ERROR) == EHOSTUNREACH);
+
+        /* The second time, first back and then again */
+        clear_nonblock(fd);
+        changes[i](fd);
+
+        const int ret = connect(fd, LOCAL(port));
+
+        CHECK(i ? ret < 0 && errno == EINPROGRESS : !ret);
+        CHECK(is_file_nonblock(fd) == !!i);
+        CHECK((fcntl(fd, F_GETFL) & O_NONBLOCK) == (i ? O_NONBLOCK : 0));
+        CHECK(!close(fd) && !close(accept(server, NULL, NULL)));
+    }
+
+    freeaddrinfo(list);
+    CHECK(!close(server));
+
+    return 0;
+}
+
+#endif
+
 /* Each step is done many more times than there can be open files */
 TEST test_again(int count)
 {
@@ -1171,6 +1303,10 @@ int main(int argc, char *argv[])
     RUN(test_end());
     RUN(test_names(argc > 1 ? argv[1] : NULL));
     RUN(test_ip6());
+#ifdef __wasi__
+    RUN(test_change_during_open());
+    RUN(test_change_before_retry());
+#endif
 
     /* A system with few sockets is also a slow one */
     RUN(test_large(count > 100 ? 8 << 20 : 100000));
