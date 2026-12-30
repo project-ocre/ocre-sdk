@@ -37,6 +37,7 @@
 
 static int fast, slow, pressed, received;
 static char last_topic[OCRE_MAX_TOPIC_LEN], last_type[OCRE_MAX_CONTENT_TYPE_LEN], last_payload[OCRE_MAX_PAYLOAD_LEN];
+static size_t type_len;
 static uint32_t last_len;
 
 static void on_fast(void)
@@ -58,7 +59,8 @@ static void on_message(const char *topic, const char *content_type, const void *
 {
     received++;
     strcpy(last_topic, topic);
-    strcpy(last_type, content_type);
+    type_len = strlen(content_type);
+    snprintf(last_type, sizeof(last_type), "%s", content_type);
     memcpy(last_payload, payload, payload_len);
     last_len = payload_len;
 }
@@ -148,20 +150,28 @@ static int test_messages(void)
     process(100);
     CHECK(received == 2 && last_len == 1020 && !strcmp(last_topic, "Home/") && !strcmp(last_type, "a/b"));
 
+    /* A callback can have a buffer of OCRE_MAX_CONTENT_TYPE_LEN for the type, so a longer one is cut off */
+    char long_type[2 * OCRE_MAX_CONTENT_TYPE_LEN + 1] = "";
+    memset(long_type, 't', sizeof(long_type) - 1);
+    CHECK(ocre_publish_message("Home/", long_type, "x", 2) == OCRE_SUCCESS);
+    process(100);
+    CHECK(received == 3 && last_len == 2 && !strcmp(last_payload, "x"));
+    CHECK(type_len == OCRE_MAX_CONTENT_TYPE_LEN - 1 && !strncmp(last_type, long_type, type_len));
+
     /* From a program that does not use this library */
     CHECK(ocre_register_message_callback("temperature", on_message) == OCRE_SUCCESS);
     CHECK(ocre_subscribe_message("temperature") == OCRE_SUCCESS);
     int fd = open("/dev/bus/temperature.in_side", O_WRONLY);
     CHECK(fd >= 0 && write(fd, "21.5", 4) == 4 && !close(fd));
     process(100);
-    CHECK(received == 3 && last_len == 4 && !memcmp(last_payload, "21.5", 4));
+    CHECK(received == 4 && last_len == 4 && !memcmp(last_payload, "21.5", 4));
     CHECK(!strcmp(last_topic, "temperature/in_side") && !*last_type);
 
     CHECK(ocre_unregister_message_callback("Home/") == OCRE_SUCCESS);
     CHECK(ocre_unregister_message_callback("Home/") == OCRE_ERROR_NOT_FOUND);
     CHECK(publish("Home/x", "x") == OCRE_SUCCESS);
     process(100);
-    CHECK(received == 3);
+    CHECK(received == 4);
     CHECK(publish("", "x") == OCRE_ERROR_INVALID);
     CHECK(publish("THIS/TOPIC/IS/TOO/LONG/BECAUSE/OF/THE/LARGE/LETTERS", "x") == OCRE_ERROR_INVALID);
 
