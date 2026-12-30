@@ -91,6 +91,17 @@ function(ocre_image)
         )
     ")
 
-    get_filename_component(target ${output} NAME)
-    add_custom_target(${target}-image ALL DEPENDS ${output})
+    # Make does not create it
+    cmake_path(GET output PARENT_PATH directory)
+    file(MAKE_DIRECTORY "${directory}")
+
+    # The same name can be in several directories, and a target cannot have every character
+    cmake_path(RELATIVE_PATH output BASE_DIRECTORY "${CMAKE_BINARY_DIR}" OUTPUT_VARIABLE path)
+    string(REGEX REPLACE "[^A-Za-z0-9_.+-]" "_" target "${path}")
+    if(NOT target STREQUAL path)
+        string(MD5 hash "${path}")
+        string(SUBSTRING "${hash}" 0 8 hash)
+        string(APPEND target "-${hash}")
+    endif()
+    add_custom_target(${target}-image ALL DEPENDS "${output}")
 endfunction()
