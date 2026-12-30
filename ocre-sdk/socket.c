@@ -7,7 +7,7 @@
  */
 
 /* TCP sockets, on top of the driver net of Ocre. In its directory, open("tcp/HOST:PORT") is a new connection, and
- * open("listen/PORT") a new server.
+ * open("tcp-listen/PORT") a new server.
  *
  * So there is no file for a socket that is not bound or connected yet. Until then, its descriptor is the directory. Later
  * the real file gets the same number. What the directory cannot remember is in a list, with one item for each socket that
@@ -502,7 +502,7 @@ static bool is_network(const char *path)
     char file[PATH_SIZE];
     struct stat st;
 
-    return snprintf(file, sizeof(file), "%s/listen/1", path) < PATH_SIZE && !stat(file, &st) && S_ISSOCK(st.st_mode);
+    return snprintf(file, sizeof(file), "%s/tcp-listen/1", path) < PATH_SIZE && !stat(file, &st) && S_ISSOCK(st.st_mode);
 }
 
 /* It is chosen only once, by the first socket */
@@ -607,7 +607,7 @@ static int open_server(const struct item *item, uint16_t port)
 {
     char path[PATH_SIZE];
 
-    if (snprintf(path, sizeof(path), "%s/listen/%u", directory, port) >= PATH_SIZE)
+    if (snprintf(path, sizeof(path), "%s/tcp-listen/%u", directory, port) >= PATH_SIZE)
     {
         return fail(ENAMETOOLONG);
     }

@@ -931,7 +931,7 @@ TEST test_files(const char *directory)
     char path[64];
     const uint16_t port = closed_port();
 
-    snprintf(path, sizeof(path), "%s/listen/%u", directory, port);
+    snprintf(path, sizeof(path), "%s/tcp-listen/%u", directory, port);
     const int server = open(path, O_RDWR);
     CHECK(server >= 0);
     CHECK(!setsockopt(server, SOL_SOCKET, SO_RCVTIMEO, &(struct timeval){.tv_usec = 1000}, sizeof(struct timeval)));
