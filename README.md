@@ -114,6 +114,8 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 | `--label NAME=VALUE` | Any other information |
 | `--platform PLATFORM[=FILE]` | Several [platforms](#platforms) |
 | `--compression gzip` | A smaller file. But a board needs 41 KB more memory to load it, so the default is `none` |
+| `--sign-key FILE` | [Sign](#sign-an-image) the image with this private key |
+| `--sign-with openssl\|cosign` | The program that signs, `openssl` by default |
 | `--artifact` | A [Wasm OCI Artifact](https://tag-runtime.cncf.io/wgs/wasm/deliverables/wasm-oci-artifact/) instead. It has no place for arguments, needs and other settings |
 | `--from FILE.toml` | [Options from a file](#options-from-a-file) |
 
@@ -209,6 +211,25 @@ tools/ocre-image push -u user --password-stdin hello.tar ghcr.io/user/hello:late
 
 `--plain-http` is for a registry without encryption. It also accepts the files of Docker, Podman and skopeo in the OCI format.
 
+### Sign an image
+
+With a signature, people can check that the image comes from you. The key is of the type ECDSA P-256, and you make it only once:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -out private.pem
+openssl pkey -in private.pem -pubout -out public.pem
+tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar --sign-key private.pem hello.wasm
+tools/ocre-image push hello.tar
+```
+
+`openssl` asks for the password of the key. Keep `private.pem` secret, and give `public.pem` to the people who use the image. The signature has the format of [cosign](https://github.com/sigstore/cosign) 3, so this also checks it:
+
+```bash
+cosign verify --key public.pem --insecure-ignore-tlog=true ghcr.io/user/hello:1.0
+```
+
+With `--sign-with cosign`, the key is one of cosign, or the address of a key that cosign can use. `podman load` refuses a file with a signature. Use `podman pull oci-archive:hello.tar:1.0` instead, with the tag at the end.
+
 ### Try it on a board, without a registry
 
 ```bash
@@ -223,7 +244,13 @@ This is a small registry in this computer, for the boards in the same network. I
 python3 tools/test_ocre_image.py
 ```
 
-They need no internet. `tools/needs.txt` and `tools/references.txt` have cases for the needs and the names of images. The unit tests of Ocre use the same files.
+They need no internet. This one uses the images with the real tools and container engines: Podman with crun, containerd with its shim for wasmtime, Docker, skopeo, oras, wkg, cosign and two registries. It needs Docker, and downloads the others into a container:
+
+```bash
+python3 tools/test_compatibility.py
+```
+
+`tools/needs.txt` and `tools/references.txt` have cases for the needs and the names of images. The unit tests of Ocre use the same files.
 
 ## Example Categories
 ### Generic Samples
