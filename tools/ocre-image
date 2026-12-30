@@ -46,6 +46,9 @@ MAX_MANIFESTS = 64
 MAX_LAYER = 1024 * 1024 * 1024
 # Of a name in a tar header without extensions
 MAX_FILE_NAME = 100
+MAX_PREFIX = 155
+# A firmware can have another limit, and Linux has 4096
+MAX_FILES_OF_BOARD = 256
 
 
 class ImageError(Exception):
@@ -245,14 +248,18 @@ def format_reference(reference):
 # Tar files. The module tarfile writes other bytes in other versions of Python, so this does it.
 
 def tar_entry(name, data, mode):
-    name = name.encode()
-    if len(name) > MAX_FILE_NAME:
-        raise ImageError(f"The name of the file is longer than {MAX_FILE_NAME} bytes")
+    path = name.encode()
+    # A longer path is in two parts, and the "/" between them is in none
+    split = -1 if len(path) <= MAX_FILE_NAME else path.find(b"/", len(path) - MAX_FILE_NAME - 1)
+    prefix, name = path[:max(split, 0)], path[split + 1:]
+    if len(name) > MAX_FILE_NAME or len(prefix) > MAX_PREFIX:
+        raise ImageError(f"'/{printable(path.decode())}' is too long. The name of a file can have {MAX_FILE_NAME} "
+                         f"bytes, and its directory {MAX_PREFIX}")
 
     def header(checksum):
         return struct.pack("100s8s8s8s12s12s8s1s100s6s2s32s32s8s8s155s12x", name, b"%07o" % mode, b"%07o" % 0,
                            b"%07o" % 0, b"%011o" % len(data), b"%011o" % 0, checksum, b"0", b"", b"ustar", b"00",
-                           b"", b"", b"%07o" % 0, b"%07o" % 0, b"")
+                           b"", b"", b"%07o" % 0, b"%07o" % 0, prefix)
 
     checksum = sum(header(b" " * 8))
     return header(b"%06o\0 " % checksum) + data + bytes(-len(data) % 512)
@@ -509,7 +516,52 @@ def read_program(path):
         return file.read()
 
 
-def add_platform(layout, options, settings, annotations, platform, path, name):
+def find_files(directory):
+    """All the files in a directory, with their path in it, and always in the same order"""
+    for entry in sorted(os.scandir(directory), key=lambda entry: entry.name):
+        if entry.is_dir(follow_symlinks=False):
+            for path, file in find_files(entry.path):
+                yield f"{entry.name}/{path}", file
+        elif entry.is_file():
+            yield entry.name, entry.path
+        else:
+            raise ImageError(f"'{printable(entry.path)}' is not a file or a directory, or it is a link to a directory")
+
+
+def read_files(options, program):
+    """The other files of the image, as entries of the tar file"""
+    files = {}
+    for text in options.file:
+        target, equals, source = text.partition("=")
+        if not equals or not source or not target.startswith("/"):
+            raise ImageError(f"--file is /PATH=FILE, and not '{printable(text)}'")
+        target = clean_path(target)
+        if os.path.isdir(source):
+            found = [(clean_path(f"{target}/{path}"), file) for path, file in find_files(source)]
+        else:
+            found = [(target, source)]
+        for path, file in found:
+            check_text("--file", path)
+            # In a layer, this would delete a file of the layer below
+            if any(part.startswith(".wh.") for part in path.split("/")):
+                raise ImageError(f"No name in '{path}' can begin with '.wh.'")
+            put(files, "--file", path[1:], file)
+    if program in files:
+        raise ImageError(f"'/{program}' is the program, so --file needs another path")
+    for path in files:
+        parts = path.split("/")
+        for count in range(1, len(parts)):
+            above = "/".join(parts[:count])
+            if above in files or above == program:
+                raise ImageError(f"'/{above}' is a file, so '/{path}' cannot be in it")
+    if "" in files:
+        raise ImageError("--file needs the path of a file, and not only '/'")
+    if sum(os.path.getsize(file) for file in files.values()) > MAX_LAYER:
+        raise ImageError("The files are larger than 1 GB")
+    return [(path, read_program(file), 0o644) for path, file in sorted(files.items())]
+
+
+def add_platform(layout, options, settings, annotations, platform, path, name, files):
     data = read_program(path)
     aot = check_program(path, data, platform)
     fields = dict(zip(("os", "architecture", "variant"), platform.split("/")))
@@ -521,7 +573,7 @@ def add_platform(layout, options, settings, annotations, platform, path, name):
         config = layout.add(WASM_CONFIG, to_json({"created": creation_time(), "layerDigests": [layer["digest"]],
                                                   **fields}))
     else:
-        raw = tar([(name, data, 0o755)])
+        raw = tar([(name, data, 0o755), *files])
         packed = options.compression == "gzip"
         layer = layout.add(LAYER + "+gzip", gzip(raw)) if packed else layout.add(LAYER, raw)
         settings = {**settings, "Entrypoint": ["/" + name], "WorkingDir": "/"}
@@ -565,12 +617,13 @@ def build(options):
 
     settings, annotations, experimental = parse_settings(options)
     if options.artifact and (settings.keys() - {"Labels"} or settings.get("Labels", {}) != annotations or
-                             options.arguments or options.compression):
+                             options.arguments or options.compression or options.file):
         raise ImageError("The format of --artifact has no place for arguments, needs and other settings. Only "
                          "--version, --license, --source and --description are possible")
 
+    files = read_files(options, name)
     layout = Layout()
-    images = [add_platform(layout, options, settings, annotations, platform, path or options.program, name)
+    images = [add_platform(layout, options, settings, annotations, platform, path or options.program, name, files)
               for platform, path in platforms]
     notes = []
     if len(images) > 1:
@@ -584,6 +637,9 @@ def build(options):
         image = images[0]
     image["annotations"] = {NAME_ANNOTATION: format_reference(reference), TAG_ANNOTATION: reference.tag}
     layout.images = [image]
+    if len(files) >= MAX_FILES_OF_BOARD:
+        notes.append(f"With the program, the image has {len(files) + 1} files. A board can usually only use "
+                     f"{MAX_FILES_OF_BOARD}")
     if experimental:
         notes.append(f"These protocols are experimental, and can change in a later Ocre: {', '.join(experimental)}")
     return layout, image["digest"], notes
@@ -727,10 +783,10 @@ def read_options(options):
         directory = os.path.dirname(options.settings)
         if isinstance(settings.get("program"), str):
             settings["program"] = os.path.join(directory, settings["program"])
-        if isinstance(settings.get("platform"), list):
-            settings["platform"] = ["=".join([platform, os.path.join(directory, path)] if equals else [platform])
-                                    for platform, equals, path in (str(x).partition("=") for x in
-                                                                   settings["platform"])]
+        for name in ("platform", "file"):
+            if isinstance(settings.get(name), list):
+                settings[name] = ["=".join([key, os.path.join(directory, path)] if equals else [key])
+                                  for key, equals, path in (str(text).partition("=") for text in settings[name])]
         for name, value in settings.items():
             old = getattr(options, name, None)
             is_list = name in options.lists or name == "arguments"
@@ -1072,6 +1128,8 @@ def create_parser():
     add(["--platform"], "PLATFORM[=FILE]", "by default wasip1/wasm. Several make one image for several platforms, with "
         "files that are compiled (AOT) for a processor", many=True)
     add(["--volume"], "PATH", "directory where the program writes", many=True)
+    add(["--file"], "PATH=FILE", "another file in the image, or all the files of a directory. The program can only read "
+        "them, except in a --volume", many=True)
     add(["--expose"], "PORT", "port of a server in the container, only as information", many=True)
     add(["--label"], "NAME=VALUE", "any other information", many=True)
     add(["--version"], "TEXT", "version of the program")

@@ -308,6 +308,46 @@ class Build(Test):
         # The same content is only there once
         self.assertEqual(len(Image(result.stdout).names), 2 + 1 + 2 + 2 + 1)
 
+    def test_files(self):
+        site = self.directory / "site"
+        (site / "b/c").mkdir(parents=True)
+        (site / "empty").mkdir()
+        (site / "index.html").write_bytes(b"index")
+        (site / "b/c/z.txt").write_bytes(b"z" * 513)
+        (site / "link").symlink_to(site / "index.html")
+        long = f"/{'d' * 100}/{'e' * 54}/{'f' * 100}"
+        image = self.image("--file", f"/web={site}", "--file", f"/etc//app.conf={site / 'index.html'}",
+                           "--file", f"{long}={self.wasm}", "--file", f"/{'g' * 100}={self.wasm}", self.wasm)
+        expected = {"hello.wasm": (0o755, WASM + b"program"), "etc/app.conf": (0o644, b"index"),
+                    "web/b/c/z.txt": (0o644, b"z" * 513), "web/index.html": (0o644, b"index"),
+                    "web/link": (0o644, b"index"), long[1:]: (0o644, WASM + b"program"),
+                    "g" * 100: (0o644, WASM + b"program")}
+        with tarfile.open(fileobj=io.BytesIO(image.layer)) as archive:
+            files = {member.name: (member.mode, archive.extractfile(member).read()) for member in archive}
+            self.assertEqual("hello.wasm", archive.getnames()[0])
+        self.assertEqual(expected, files)
+
+        # The order of the options and of the directory does not matter
+        self.assertEqual(self.build("-t", "a", "--file", f"/x={self.wasm}", "--file", f"/w={site}", self.wasm).stdout,
+                         self.build("-t", "a", "--file", f"/w={site}", "--file", f"/x={self.wasm}", self.wasm).stdout)
+        # The root can also get a directory
+        self.assertEqual("hello", self.image("--file", f"/={site}", self.wasm).config["config"]["Entrypoint"][0][1:6])
+
+        if sys.version_info >= (3, 11):
+            path = self.write("files.toml", b'tag = "a"\nprogram = "hello.wasm"\nfile = ["/web=site"]\n')
+            self.assertEqual(self.build("-t", "a", "--file", f"/web={site}", self.wasm).stdout,
+                             self.build("--from", path).stdout)
+
+        (site / "directory").symlink_to(site / "b")
+        self.fails("link to a directory", "build", "-t", "a", "--file", f"/web={site}", self.wasm)
+        (site / "directory").unlink()
+        for i in range(252):
+            (site / f"{i}").write_bytes(b"")
+        self.assertNotIn(b"A board", self.build("-t", "a", "--file", f"/web={site}", self.wasm).stderr)
+        (site / "more").write_bytes(b"")
+        self.assertIn(b"the image has 257 files. A board can usually only use 256",
+                      self.build("-t", "a", "--file", f"/web={site}", self.wasm).stderr)
+
     def test_artifact(self):
         image = self.image("--artifact", "--version", "1.0", self.wasm)
         self.assertEqual(image.manifest["config"]["mediaType"], "application/vnd.wasm.config.v0+json")
@@ -317,7 +357,7 @@ class Build(Test):
         self.assertEqual(image.config, {"created": "1970-01-01T00:00:00Z", "os": "wasip1", "architecture": "wasm",
                                         "layerDigests": [layer["digest"]]})
         for more in (["--env", "A=B"], ["--need", "a:/a=null"], ["--label", "a=b"], ["--compression", "gzip"],
-                     ["--volume", "/a"], ["--expose", "1"], ["--memory", "1"], ["--runtime", "a/b"]):
+                     ["--volume", "/a"], ["--file", "/a=" + self.wasm], ["--expose", "1"], ["--memory", "1"], ["--runtime", "a/b"]):
             with self.subTest(more=more):
                 self.fails("has no place for", "build", "-t", "a", "--artifact", *more, self.wasm)
         self.fails("has no place for", "build", "-t", "a", "--artifact", self.wasm, "argument")
@@ -454,7 +494,7 @@ class Build(Test):
             ("is a program for Linux", "-t", "a", write("elf", b"\x7fELF\2\1\1\0")),
             ("is not a WebAssembly file", "-t", "a", write("empty", b"")),
             ("is not a WebAssembly file", "-t", "a", write("short", b"\0aot")),
-            ("longer than 100 bytes", "-t", "a", write(long, WASM)),
+            ("is too long", "-t", "a", write(long, WASM)),
             ("cannot begin with '.wh.'", "-t", "a", write(".wh.a", WASM)),
             ("needs the processor", "-t", "a", self.aot),
             ("its platform is wasip1/wasm", "-t", "a", "--platform", "wasip1/arm", self.wasm),
@@ -487,6 +527,19 @@ class Build(Test):
             ("absolute path", "-t", "a", "--volume", "/", self.wasm),
             ("has '..' in it", "-t", "a", "--volume", "/a/..", self.wasm),
             ("'/a' is there twice", "-t", "a", "--volume", "/a", "--volume", "/a/", self.wasm),
+            ("--file is /PATH=FILE", "-t", "a", "--file", "/a", self.wasm),
+            ("--file is /PATH=FILE", "-t", "a", "--file", "/a=", self.wasm),
+            ("--file is /PATH=FILE", "-t", "a", "--file", "a=" + self.wasm, self.wasm),
+            ("has '..' in it", "-t", "a", "--file", "/a/../b=" + self.wasm, self.wasm),
+            ("cannot be in it", "-t", "a", "--file", "/a=" + self.wasm, "--file", "/a/b=" + self.wasm, self.wasm),
+            ("'/hello.wasm' is a file, so", "-t", "a", "--file", "/hello.wasm/b=" + self.wasm, self.wasm),
+            ("'/hello.wasm' is the program", "-t", "a", "--file", "/hello.wasm=" + self.wasm, self.wasm),
+            ("'a' is there twice", "-t", "a", "--file", "/a=" + self.wasm, "--file", "//a=" + self.wasm, self.wasm),
+            ("begin with '.wh.'", "-t", "a", "--file", "/a/.wh.b/c=" + self.wasm, self.wasm),
+            ("not only '/'", "-t", "a", "--file", "/=" + self.wasm, self.wasm),
+            ("is too long", "-t", "a", "--file", f"/{'a' * 101}=" + self.wasm, self.wasm),
+            ("is too long", "-t", "a", "--file", f"/{'a' * 156}/b=" + self.wasm, self.wasm),
+            ("No such file", "-t", "a", "--file", "/a=/missing", self.wasm),
             ("--expose is PORT", "-t", "a", "--expose", "http", self.wasm),
             ("--expose is PORT", "-t", "a", "--expose", "65536", self.wasm),
             ("--expose is PORT", "-t", "a", "--expose", "80/sctp", self.wasm),
