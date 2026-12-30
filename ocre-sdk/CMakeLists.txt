@@ -12,8 +12,9 @@ if(OCRE_SOCKET_DIR)
     target_include_directories(socket_wasi_ext PUBLIC ${OCRE_SOCKET_DIR}/inc)
 endif()
 
-# The functions of ocre_api.h, on top of virtual files
+# The functions of ocre_api.h, on top of virtual files. The warning of the header is for who uses it, and not for us.
 add_library(ocre_api STATIC ocre_api.c)
+target_compile_definitions(ocre_api PRIVATE OCRE_API_NO_WARNING)
 target_include_directories(ocre_api PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(ocre_api PRIVATE ocre_timerfd)
 

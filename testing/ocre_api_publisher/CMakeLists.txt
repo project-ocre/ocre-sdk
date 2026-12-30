@@ -12,3 +12,6 @@ target_link_libraries(ocre_api_publisher.wasm
     PUBLIC
     ocre_api
 )
+
+# This is a test of the library, so it uses it on purpose
+target_compile_definitions(ocre_api_publisher.wasm PRIVATE OCRE_API_NO_WARNING)
