@@ -185,7 +185,7 @@ It uses the [driver `net`](https://github.com/project-ocre/ocre-runtime/blob/mai
 ocre run -D /dev/network=net my-image.wasm
 ```
 
-The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`.
+The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`. If the options of the driver do not allow something, such as a server with `-D /net=net,connect`, `bind()` or `connect()` fails with `EACCES`.
 
 It works with IPv4 and IPv6, with and without `O_NONBLOCK`, with `poll()` and `select()`, and with [threads](#posix-timers) if `OCRE_THREADS` is set.
 
