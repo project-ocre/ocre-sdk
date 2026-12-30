@@ -18,7 +18,7 @@ The images are also in `ghcr.io/project-ocre/testing/NAME`.
 | `big-sample` | A program of about 1 MB, which prints about 800 KB | |
 | `cat` | Writes its input to its output. With the argument `-e`, it writes to the standard error | |
 | `ocre_api` | Tests the library [`ocre_api`](../README.md#ocre_api) | At the top of [main.c](ocre_api/main.c) |
-| `ocre_api_led` | Blinks a LED with `ocre_api.h`. For `led0` of the board, it writes `0` to turn it on | `-D /dev/gpio/led0=gpio,name=led0,out` |
+| `ocre_api_led` | Blinks a LED with `ocre_api.h`, and prints if it is on | `-D /dev/gpio/led0=gpio,name=led0,out` |
 | `ocre_api_publisher` | Sends a message every two seconds with `ocre_api.h` | `-D /dev/bus/test.topic=messages,topic=test.topic,wo` |
 | `ocre_api_subscriber` | Shows the messages of `ocre_api_publisher` | `-D /dev/bus=messages,ro` |
 | `ocre_api_timer` | Prints a line each second with `ocre_api.h` | |
