@@ -1,0 +1,130 @@
+# @copyright Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Builds the images of the samples and of the programs for tests, and checks them with other tools.
+#
+# Only a push to this repository also publishes them, to ghcr.io/project-ocre/samples and ghcr.io/project-ocre/testing:
+#
+#   main        with the tag "edge"
+#   tag vX.Y.Z  as a release, with the tags X.Y.Z, X.Y and "latest". The tag has to be signed, and its commit has to be in
+#               main. Without this, nothing is published
+
+name: Images
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.repository }}-${{ github.workflow }}@${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and check
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Choose the tag of the images
+        id: tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) echo "tag=${GITHUB_REF_NAME#v}" ;;
+            *) echo "tag=edge" ;;
+          esac >> "$GITHUB_OUTPUT"
+
+      # As in README.md, on a computer that has no WASI SDK
+      - name: Build
+        run: |
+          cmake -B build -DOCRE_IMAGE_TAG=${{ steps.tag.outputs.tag }}
+          cmake --build build --parallel 4
+
+      # The older one refuses images that are not for Linux or Windows
+      - name: Use the image store of containerd in Docker
+        run: |
+          [ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
+          jq '.features["containerd-snapshotter"] = true' /etc/docker/daemon.json > daemon.json
+          sudo mv daemon.json /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+      - name: Check
+        run: python3 -B tools/test_samples.py --tag ${{ steps.tag.outputs.tag }}
+
+      - name: Keep the images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: build/images
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.repository == 'project-ocre/ocre-sdk' && github.event_name == 'push'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the release
+        id: release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.tag }}
+        run: |
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq 'select(.object.type == "tag") | .object.sha')
+          [ -n "$object" ] || { echo "::error::The tag is not signed. Create it with 'git tag -s'"; exit 1; }
+          verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)
+          [ "$verified" = true ] || { echo "::error::GitHub cannot verify the signature of the tag"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::The commit is not in main"; exit 1; }
+
+          # A correction of an older version does not become the newest one
+          newest() { git tag --list "$1" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
+          tags=""
+          [ "$(newest "v${VERSION%.*}.*")" != "$GITHUB_REF_NAME" ] || tags="${VERSION%.*}"
+          [ "$(newest 'v*')" != "$GITHUB_REF_NAME" ] || tags="$tags latest"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      # What was checked, and not another build
+      - name: Get the images
+        uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: images
+
+      - name: Push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MORE_TAGS: ${{ steps.release.outputs.tags }}
+        run: |
+          push() { echo "$TOKEN" | tools/ocre-image push -u "$GITHUB_ACTOR" --password-stdin "$@"; }
+          for file in images/*.tar; do
+            # The name is in the file, and this prints it as NAME:TAG@DIGEST
+            name=$(push "$file")
+            echo "$name"
+            name=${name%@*}
+            for tag in $MORE_TAGS; do
+              push "$file" "${name%:*}:$tag"
+            done
+          done
