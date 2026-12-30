@@ -48,9 +48,14 @@ int main(void) {
     size_t nitems = fwrite(data, sizeof(char), strlen(data), file);
     printf("fwrite returned %zu bytes\n", nitems);
     
-    // Close the fileg
+    // Close the file. An error such as a full disk can also appear here, because fwrite() can only write to a buffer
     rc = fclose(file);
     printf("fclose returned %d\n", rc);
+
+    if (nitems != strlen(data) || rc != 0) {
+        printf("Failed to write \"%s\": %s (%d)\n", SHARED_FILE, strerror(errno), errno);
+        return -1;
+    }
     
     printf("Writer completed successfully\n");
     fflush(stdout);
