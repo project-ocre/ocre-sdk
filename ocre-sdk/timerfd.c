@@ -6,10 +6,11 @@
 
  */
 
-/* On top of the driver timerfd of Ocre. The format is in docs/vfs/drivers/timerfd.md of ocre-runtime. */
+/* On top of the driver timerfd of Ocre. The format is in docs/using/vfs/drivers/timerfd.md of ocre-runtime. */
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -17,6 +18,10 @@
 #include <unistd.h>
 
 #define NS_PER_S 1000000000
+
+/* The driver cannot return the old time and set the new one in one step. Without this, two threads could get the same old
+ * time. */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* What is written to set the timer */
 struct setting
@@ -121,7 +126,7 @@ int timerfd_gettime(int fd, struct itimerspec *curr_value)
     return 0;
 }
 
-int timerfd_settime(int fd, int flags, const struct itimerspec *new_value, struct itimerspec *old_value)
+static int set_time_locked(int fd, int flags, const struct itimerspec *new_value, struct itimerspec *old_value)
 {
     struct itimerspec old;
 
@@ -166,4 +171,13 @@ int timerfd_settime(int fd, int flags, const struct itimerspec *new_value, struc
     }
 
     return 0;
+}
+
+int timerfd_settime(int fd, int flags, const struct itimerspec *new_value, struct itimerspec *old_value)
+{
+    pthread_mutex_lock(&lock);
+    const int ret = set_time_locked(fd, flags, new_value, old_value);
+    pthread_mutex_unlock(&lock);
+
+    return ret;
 }
