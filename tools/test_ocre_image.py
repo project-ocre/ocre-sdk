@@ -271,6 +271,9 @@ class Build(Test):
                               (b"env = 'A=B'", "'env' has to be a list of strings"),
                               (b"env = [1]", "'env' has to be a list of strings"),
                               (b"artifact = 1", "'artifact' has to be true or false"),
+                              # Without the name of a file, this must not become the directory of this one
+                              (b"tag = 'a'\nprogram = 'hello.wasm'\nfile = ['/data=']", "--file is /PATH=FILE"),
+                              (b"tag = 'a'\nplatform = ['wasip1/wasm=']", "is not a platform"),
                               (b"program = 1", "'program' has to be a string"),
                               (b"compression = 'zstd'", "none or gzip")):
             with self.subTest(text=text):
@@ -456,6 +459,21 @@ class Build(Test):
         self.fails("File too large", "store", "--platform", "wasip1/arm", str(images), path,
                    preexec_fn=self.limit_files)
         self.assertEqual({file: file.read_bytes() for file in images.rglob("*") if file.is_file()}, before)
+        # A file cannot be replaced, after others were. "index" is also new in this one.
+        next(images.glob("sha256-*/index")).unlink()
+        before.pop(next(images.glob("sha256-*")) / "index")
+        replace = os.replace
+
+        def fail(source, target):
+            if target.endswith("/info"):
+                raise OSError(5, "Input/output error")
+            replace(source, target)
+
+        with unittest.mock.patch.object(ocre_image.os, "replace", fail), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(ocre_image.main(["store", "--platform", "wasip1/arm", str(images), path]), 1)
+        self.assertIn("info': Input/output error", errors.getvalue())
+        self.assertEqual({file: file.read_bytes() for file in images.rglob("*") if file.is_file()}, before)
 
     @unittest.skipUnless(os.name == "posix", "it needs flock()")
     def test_storage_is_locked(self):
@@ -536,12 +554,68 @@ class Build(Test):
                       [self.link("hello.wasm", "lib/real.wasm", tarfile.LNKTYPE)]):
             info = self.stored(self.foreign([program, *links]))
             self.assertEqual((info["program"], info["program_offset"]), ("hello.wasm", "512"))
+        # The long names of each format
+        for form in (tarfile.USTAR_FORMAT, tarfile.GNU_FORMAT, tarfile.PAX_FORMAT):
+            for name in ("d" * 90 + "/" + "p" * 90, *(["d" * 200 + "/" + "p" * 200, "\u00e9" * 80]
+                                                      if form != tarfile.USTAR_FORMAT else [])):
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode="w", format=form) as archive:
+                    # A long target of a link is not possible in the first one
+                    links = [("k", "d" * 90), ("hello.wasm", "k/" + "p" * 90)] if form == tarfile.USTAR_FORMAT else [
+                        ("hello.wasm", "/" + name)]
+                    for member, content in ((tarfile.TarInfo(name), WASM), *(self.link(*link) for link in links)):
+                        member.size = len(content)
+                        archive.addfile(member, io.BytesIO(content))
+                offset = int(self.stored(self.foreign(data.getvalue()))["program_offset"])
+                self.assertEqual(data.getvalue()[offset:offset + 8], WASM)
         # Several parts, one after the other
         self.stored(self.foreign(pack=lambda data: gzip.compress(data[:700]) + gzip.compress(data[700:])))
         # The program of another runtime engine
         self.stored(self.foreign([("hello.wasm", b"text")], os="other", architecture="script"))
         self.assertNotIn("created", self.stored(self.foreign(created="yesterday")))
         self.assertIn("created", self.stored(self.foreign(created="2026-12-30T09:15:00.123Z")))
+
+    def changed(self, old, new):
+        """An image with something else in its index.json"""
+        with tarfile.open(self.foreign()) as archive:
+            files = [(member.name, archive.extractfile(member).read(), 0o644) for member in archive]
+        self.assertIn(old, files[0][1])
+        return self.write("changed.tar", ocre_image.tar([("index.json", files[0][1].replace(old, new, 1), 0o644),
+                                                        *files[1:]]))
+
+    def test_damaged_tar(self):
+        """Ocre refuses the same. The module tarfile ignores everything after the damage, without a word."""
+        def entry(kind, data, name=b"a", **fields):
+            header = bytearray(ocre_image.tar_entry("a", data, 0o644))
+            for start, value in {0: name.ljust(100, b"\0"), 156: kind, **fields.pop("more", {})}.items():
+                header[start:start + len(value)] = value
+            header[148:156] = b" " * 8
+            header[148:156] = b"%06o\0 " % sum(header[:512])
+            return bytes(header)
+
+        program, end = ocre_image.tar_entry("hello.wasm", WASM, 0o755), bytes(1024)
+        for message, data in (
+                ("an empty block between", program + bytes(512) + program + end),
+                ("is not complete", program), ("is not complete", program + bytes(512)),
+                ("is not complete", program[:700]), ("is not complete", program + end[:-1]),
+                ("is damaged", program + b"x" + program[1:] + end),
+                ("a number is not valid", program + entry(b"0", b"", more={124: b"9"}) + end),
+                ("a sparse file", program + entry(b"S", b"") + end),
+                ("a sparse file", program + entry(b"x", b"22 GNU.sparse.major=1\n") + program + end),
+                ("an extension that is damaged", program + entry(b"x", b"99 path=a\n") + program + end),
+                ("an extension that is damaged", program + entry(b"x", b"hello") + program + end),
+                ("an extension that is not valid", program + entry(b"g", b"10 path=a\n") + program + end),
+                ("an extension that is not valid", program + entry(b"x", b"10 size=x\n") + program + end),
+                ("an extension that is too large", program + entry(b"L", bytes(16385)) + program + end),
+                ("a path that is too long", program + entry(b"L", b"x" * 1025) + program + end),
+                ("a file without a name", program + entry(b"0", b"", name=b"") + end),
+                ("removes a file without a name", program + entry(b"0", b"", name=b".wh.") + end)):
+            with self.subTest(message=message):
+                self.fails(message, "store", str(self.directory / "images"), self.foreign(data))
+        # What is after the end does not matter. The oldest format has no type, and GNU tar can write a size as bytes.
+        self.stored(self.foreign(program + end + b"x" * 512))
+        self.stored(self.foreign(program + entry(b"\0", b"", name=b"d/") + entry(b"\0", b"", name=b"d/e") + end))
+        self.stored(self.foreign(program + entry(b"0", b"1", more={124: b"\x80" + bytes(10) + b"\1"}) + end))
 
     def test_store_refuses(self):
         """The same as "ocre load", because later it would only fail on the board"""
@@ -570,11 +644,29 @@ class Build(Test):
                 ("another platform than the image", self.foreign(index={
                     "platform": {"os": "wasip1", "architecture": "wasm"}}, architecture="arm")),
                 # A compressed layer that does not say so
-                ("is not a valid image", self.foreign(gzip.compress(ocre_image.tar([("hello.wasm", WASM, 0o644)])))),
+                ("is not complete", self.foreign(gzip.compress(ocre_image.tar([("hello.wasm", WASM, 0o644)])))),
                 ("is not a valid image", self.foreign(pack=lambda data: data)),
                 ("is not a valid image", self.foreign(pack=lambda data: gzip.compress(data)[:-9]))):
             with self.subTest(message=message):
                 self.fails(message, "store", str(self.directory / "images"), path)
+        # A value with another type, or that is there twice
+        for config in ({"Cmd": ["/hello.wasm", 1]}, {"Cmd": "/hello.wasm"}, {"Labels": {"a": 1}}, {"Labels": ["a"]},
+                       {"Volumes": ["/v"]}, {"ExposedPorts": ["80/tcp"]}, {"WorkingDir": 1}, {"User": 0},
+                       {"Env": {"A=B": 1}}):
+            with self.subTest(config=config):
+                self.fails("is not a valid image", "store", str(self.directory / "images"),
+                           self.foreign(config={"Entrypoint": ["/hello.wasm"], **config}))
+        for old, new in ((b'"schemaVersion":2', b'"schemaVersion":1'), (b',"schemaVersion":2', b""),
+                         (b'"mediaType":"application/vnd.oci.image.index.v1+json"', b'"mediaType":"x"'),
+                         (b'"size":', b'"size":"1","x":'), (b'"digest":"sha256:', b'"digest":"sha512:'),
+                         (b'"annotations":{', b'"annotations":1,"x":{'), (b'"size":', b'"artifactType":1,"size":'),
+                         (b'"size":', b'"size":NaN,"x":'), (b'{', b'{"manifests":[],'), (b'{', "\ufeff{".encode())):
+            with self.subTest(new=new):
+                self.fails("is not a valid image", "store", str(self.directory / "images"), self.changed(old, new))
+        for old, new in ((b'"size":', b'"artifactType":"a/b","size":'), (b'[', b'[],"x":[')):
+            self.fails("has no image", "store", str(self.directory / "images"), self.changed(old, new))
+        self.fails("has an image without a name", "store", str(self.directory / "images"),
+                   self.changed(b'"a:1"', b'"sha256:1"'))
         # The limit of the documents, which "build" has too
         with unittest.mock.patch.object(ocre_image, "MAX_DOCUMENT", 1 << 20):
             large = self.foreign(config={"Cmd": ["/hello.wasm"], "Env": ["A=" + "x" * 65536]})
@@ -582,9 +674,9 @@ class Build(Test):
         self.assertFalse((self.directory / "images").exists())
         # A small file can become very large
         with unittest.mock.patch.object(ocre_image, "MAX_LAYER", 1000):
-            self.assertEqual(len(ocre_image.read_layer(gzip.compress(bytes(1000)), "gzip")), 1000)
+            self.assertEqual(len(ocre_image.read_layer(gzip.compress(bytes(1000)), ocre_image.LAYER + "+gzip")), 1000)
             with self.assertRaisesRegex(ocre_image.ImageError, "larger than 1 GB"):
-                ocre_image.read_layer(gzip.compress(bytes(1001)), "gzip")
+                ocre_image.read_layer(gzip.compress(bytes(1001)), ocre_image.LAYER + "+gzip")
 
     def test_store(self):
         tar, images = str(self.directory / "a.tar"), self.directory / "images"
@@ -600,6 +692,12 @@ class Build(Test):
             content = (images / "layers" / info["program_layer"]).read_bytes()
             self.assertEqual(content[offset:offset + size], pathlib.Path(program).read_bytes())
             self.assertTrue((directory / "index").exists())
+        # A link stays, and only its target changes
+        (images / "names").rename(self.directory / "real names")
+        (images / "names").symlink_to(self.directory / "real names")
+        self.assertEqual(self.run_tool("store", str(images), tar).returncode, 0)
+        self.assertTrue((images / "names").is_symlink())
+        self.assertIn("hello:latest=", (self.directory / "real names").read_text())
         self.fails("no program for the platform wasip1/x", "store", "--platform", "wasip1/x", str(images), tar)
         self.build("-t", "hello", "-o", tar, "--artifact", self.wasm)
         self.fails("Artifact", "store", str(images), tar)
@@ -1000,6 +1098,8 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
             return self.answer(200 if name in server.blobs else 404)
         if self.command == "POST" and path.endswith("/blobs/uploads"):
             host = f"http://{server.storage.host}/storage/1?a=b" if server.storage else url.path + "1"
+            # An address can also begin at the one of the request
+            host = "1" if not server.storage and len(server.blobs) % 2 else host
             return self.answer(202, Location=host)
         if self.command == "PUT" and path.endswith("/blobs/uploads"):
             assert query["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
@@ -1264,7 +1364,8 @@ class Push(Test):
             with self.assertRaisesRegex(ocre_image.ImageError, "without encryption, at 'file:///etc/hosts"):
                 registry.authorize('Bearer realm="file:///etc/hosts"')
         for host, plain in (("localhost:5000", True), ("localhost", True), ("127.0.0.1:1", True),
-                            ("localhost.example.com", False), ("127.0.0.1.example.com:5000", False), ("[::1]:5", False)):
+                            ("localhost.example.com", False), ("127.0.0.1.example.com:5000", False), ("[::1]:5", True),
+                            ("127.0.0.256", False), ("127.0.0", False), ("127.0.0.01", False), ("[::2]:5", False)):
             self.assertEqual(ocre_image.Registry(host, "a", False, ("a", "b")).plain_http, plain, host)
         self.assertEqual(ocre_image.Registry("10.0.0.1", "a", True, ("a", "b")).url, "http://10.0.0.1")
         self.assertEqual(ocre_image.Registry("docker.io", "a", False, ("a", "b")).url, "https://registry-1.docker.io")
@@ -1302,9 +1403,9 @@ class Push(Test):
         change("is not a valid image", files={"index.json": b'{"manifests":[{}]}'})
         change("is not a valid image", files={"index.json": b"[" * 100000})
         change("has 2 images", "127.0.0.1:1/a", files={"index.json": json.dumps(
-            {"manifests": index["manifests"] * 2}).encode()})
+            {"schemaVersion": 2, "manifests": index["manifests"] * 2}).encode()})
         for annotations in (None, {}, {"org.opencontainers.image.ref.name": "1.0"},
-                            {"io.containerd.image.name": "Hello"}, {"io.containerd.image.name": 5}):
+                            {"io.containerd.image.name": "Hello"}, {"io.containerd.image.name": "sha256:1"}):
             index["manifests"][0]["annotations"] = annotations
             change("has no name", files={"index.json": json.dumps(index).encode()})
 
@@ -1510,6 +1611,10 @@ class Sign(Test):
         self.assertEqual(entries[0], index["manifests"][0])
         self.assertEqual(len(entries), 2)
         # Something else is there. It must not be lost.
+        for content in (b'{"manifests":{}}', b'{"mediaType":"x","manifests":[]}'):
+            registry.manifests[tag] = content
+            self.fails("has a list of the signatures that is not valid", "push", path)
+            self.assertEqual(registry.manifests[tag], content)
         registry.manifests[tag] = b"[]"
         self.fails("has a list of the signatures that is not valid", "push", path)
         self.assertEqual(registry.manifests[tag], b"[]")
@@ -1632,7 +1737,7 @@ class Serve(Test):
         for port in ("65536", "-1"):
             self.fails(f"Cannot use the port {port}: it is not from 0 to 65535", "serve", "--port", port, path)
         files = Image(pathlib.Path(path).read_bytes()).files
-        files["index.json"] = b'{"manifests":[]}'
+        files["index.json"] = b'{"schemaVersion":2,"manifests":[]}'
         data = ocre_image.tar((name, content, 0o644) for name, content in files.items())
         self.fails("have no names", "serve", self.write("c.tar", data))
 
@@ -1684,6 +1789,18 @@ class CMakeFunction(Test):
         self.assertEqual(config["Labels"], {
             "org.opencontainers.image.description": "", "org.project-ocre.need.a": "/a=null,about=x; y",
             "org.project-ocre.need.b": "/b=null,about=x\\, y"})
+        # The same name in directories that are not there yet, also of another CMakeLists.txt, and similar names
+        (self.directory / "a source (x)/sub").mkdir()
+        (self.directory / "a source (x)/sub/CMakeLists.txt").write_text(
+            "ocre_image(TARGET hello.wasm NAME c OUTPUT app.tar)\n")
+        outputs = {"x/an image.tar": "a:latest", "x/an_image.tar": "b:latest", "app.tar": "d:latest"}
+        self.assertIsNone(self.cmake("set_target_properties(hello.wasm PROPERTIES IMPORTED_GLOBAL TRUE)\n"
+                                     "add_subdirectory(sub)\n" + "\n".join(
+                                         f'ocre_image(TARGET hello.wasm NAME {name} OUTPUT "{output}")'
+                                         for output, name in outputs.items())))
+        for output, name in {**outputs, "sub/app.tar": "c:latest"}.items():
+            image = Image((self.directory / "a source (x)/a build" / output).read_bytes())
+            self.assertEqual(image.top["annotations"]["io.containerd.image.name"], name)
         # For CMake, this is also a value that is false
         self.assertIsNone(self.cmake("ocre_image(TARGET hello.wasm NAME off OUTPUT off OPTIONS --version $<1:1.0>)"))
         image = Image((self.directory / "a source (x)/a build/off").read_bytes())
