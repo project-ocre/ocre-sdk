@@ -9,6 +9,7 @@ All examples are designed to be built using [wasi-sdk](https://github.com/WebAss
 ## Repository Structure
 ```
   ├── ocre-sdk                  # Libraries: headers + sources
+  ├── docs                      # The page of ocre-image, with all its options
   ├── tools                     # ocre-image, which makes OCI images
   ├── generic                   # Platform-independent examples
   │   ├── blinky, echo-server, filesystem, etc. 
@@ -80,7 +81,7 @@ The image has to be in the directory `images` of the [working directory](https:/
 
 ## OCI images
 
-An image for Ocre is a normal [OCI image](https://github.com/opencontainers/image-spec), as the ones of Docker and Podman. `tools/ocre-image` makes one from a `.wasm` file. It only needs Python 3.8 or newer: no Docker, no account and no other packages. `ocre-image build --help` shows all the options.
+An image for Ocre is a normal [OCI image](https://github.com/opencontainers/image-spec), as the ones of Docker and Podman. [`tools/ocre-image`](docs/ocre-image.md) makes one from a `.wasm` file. It only needs Python 3.8 or newer: no Docker, no account and no other packages. `ocre-image build --help` shows all the options.
 
 ```bash
 tools/ocre-image build -t hello:1.0 -o hello.tar hello.wasm
