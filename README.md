@@ -1,83 +1,90 @@
-# Ocre SDK and Sample Suite
+# Ocre SDK
 
-The Ocre SDK has libraries and examples for containers of Ocre, which are programs in C that compile to WebAssembly.
+Samples, libraries and tools for programs that run in [Ocre](https://github.com/project-ocre/ocre-runtime), a container runtime for Linux, NuttX and Zephyr. The programs are in C, and compile to WebAssembly.
 
-A container does not need functions of Ocre. It uses the ones of its C library, and gets timers, pins, messages and connections as [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md). The [libraries](#libraries) are for programs that were written for something else.
+A container does not need functions of Ocre. It uses the ones of its C library, and gets timers, pins, messages and connections as [virtual files](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md).
 
-All examples are designed to be built using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and executed inside the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), a lightweight WASI-compatible runtime tailored for embedded-style workloads.
+## Build your first sample
 
-## Repository Structure
-```
-  ├── ocre-sdk                  # Libraries: headers + sources
-  ├── docs                      # The page of ocre-image, with all its options
-  ├── tools                     # ocre-image, which makes OCI images
-  ├── generic                   # Platform-independent examples
-  │   ├── blinky, echo-server, filesystem, etc. 
-  │   └── build folders per sample 
-  ├── testing                   # Testing and potentially faulty images.
-  │   └── return0, return1, pthread, etc. 
-```
+You need Git, CMake 3.20 or newer, Make or Ninja, and Python 3.8 or newer. You do not need Docker. CMake downloads the compiler by itself, which is about 120 MB.
 
-Each sample includes:
-- CMakeLists.txt for build configuration
-- A build/ directory (created during compilation)
-- Optional subfolders like src/, fs/, or IMU/ depending on the sample
-
-## Getting Started
-
-### Clone the Repository
-
-To get started with the full example suite:
-
-```bash
+```sh
 git clone https://github.com/project-ocre/ocre-sdk.git
+cd ocre-sdk
+cmake -B build
+cmake --build build --target hello-world
 ```
 
-Or add the SDK as a submodule to your own project:
+This makes the image `build/images/hello-world.tar`. Run it with [Ocre](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md):
 
-```bash
-git submodule add https://github.com/project-ocre/ocre-sdk.git
+```sh
+ocre load -t hello-world build/images/hello-world.tar
+ocre run --rm hello-world
 ```
 
-## Building with wasi-sdk
-All examples are designed to compile to .wasm using [wasi-sdk](https://github.com/WebAssembly/wasi-sdk).
+`-t` gives the image a short name. Without it, the name is the one in the file: `ghcr.io/project-ocre/samples/hello-world:latest`. If you change the program, build and load it again.
 
-CMake looks for it in this order:
+Then continue with [blink](samples/blink/README.md), which shows how a program uses virtual files.
 
-1. `WASI_SDK_PATH`, given with `cmake -DWASI_SDK_PATH=/path/to/wasi-sdk ..` or as an environment variable
+### On a board
+
+The same file is for every board. A board with a network can load it from your computer. Start a web server there:
+
+```sh
+python3 -m http.server 8000 --directory build/images
+```
+
+And then on the board, with the address of your computer:
+
+```sh
+ocre load -t hello-world http://192.168.1.2:8000/hello-world.tar
+ocre run --rm hello-world
+```
+
+There are [other ways](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#to-a-device), also without a network.
+
+## Samples
+
+Each sample has a page with its commands, and with what you see. The name of the target is the name of the program.
+
+| Sample | What it shows | What you need |
+|--------|---------------|---------------|
+| [hello-world](samples/hello-world/README.md) | The smallest program, and how to build an image with Docker or Podman | Nothing |
+| [blink](samples/blink/README.md) | A LED and a timer. **Start here** | A LED, or only a file on Linux |
+| [button](samples/button/README.md) | How to wait for a button | A board with a button, or the simulator of NuttX |
+| [temperature-sensor](samples/temperature-sensor/README.md), [temperature-display](samples/temperature-display/README.md) | Two containers that share one topic | Nothing |
+| [messaging](samples/messaging/README.md): `publisher`, `subscriber` | Several containers send messages, and one gets all of them | Nothing |
+| [filesystem](samples/filesystem/README.md), [filesystem-full](samples/filesystem-full/README.md) | Files and directories | Nothing |
+| [shared-filesystem](samples/shared-filesystem/README.md): `shared-filesystem-writer`, `shared-filesystem-reader` | Two containers that share a volume | Nothing |
+| [echo-server](samples/echo-server/README.md) | A TCP server with the functions for sockets | A network |
+| [webserver](samples/webserver/README.md), [webserver-complex](samples/webserver-complex/README.md) | Web servers with the library Mongoose | A network |
+| [modbus-client](samples/modbus-client/README.md) | A device for Modbus TCP | A network |
+| [log_mirror_forwarder](samples/log_mirror_forwarder/README.md) | A log in a web page, a file in the image, and MQTT | A network, and Linux |
+
+There are no samples for a single board. The command that creates the container says which pin it gets, so the same image works on every board.
+
+The directory [testing](testing/README.md) has programs for the tests of Ocre.
+
+### More about the build
+
+- **All of them:** without `--target`, `cmake --build build` builds everything. `build/images` has the images, and `build/dist` the `.wasm` files.
+- **Only one, in its own directory:** `cmake -B build` and `cmake --build build` also work in the directory of a sample, such as `samples/blink`. The image is then `build/blink.tar`.
+- **Another tag:** `cmake -B build -DOCRE_IMAGE_TAG=1.0` changes the tag of the images, which is `latest` by default. It is also their version.
+- **Your own program:** add this repository to your project with `git submodule add https://github.com/project-ocre/ocre-sdk.git`, and use the `CMakeLists.txt` of a sample as an example. [With CMake](#with-cmake) explains how to make the image.
+
+CMake looks for the compiler, the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), in this order:
+
+1. `WASI_SDK_PATH`, given with `cmake -DWASI_SDK_PATH=/path/to/wasi-sdk` or as an environment variable
 2. `/opt/wasi-sdk`, where the [devcontainers](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/Devcontainers.md) of Ocre have it
-3. Otherwise, it downloads version 29, about 120 MB, to the directory `.wasi-sdk` of this repository, and checks it. This only happens once, on Linux and macOS, with an x86 or Arm processor of 64 bits.
+3. Otherwise, it downloads version 29 to the directory `.wasi-sdk` of this repository, and checks it. This only happens once, on Linux and macOS, with an x86 or Arm processor of 64 bits.
 
-### Build Instructions
-Each sample can be built independently. Here's a generic flow
+### Images without a build
 
-```bash
-cd generic/blinky
-mkdir -p build && cd build
-cmake ..
-cmake --build .
+Each change of the main branch is also in a registry, with the tag `edge`. So this needs nothing from this repository:
+
+```sh
+ocre run --rm ghcr.io/project-ocre/samples/hello-world:edge
 ```
-This will generate a .wasm binary in the build/ directory.
-
-To build all of them, do the same in the root of the repository. The images are then in `build/dist`.
-
-### Samples with a network
-
-`echo-server`, `log_mirror_forwarder`, `modbus-client`, `webserver` and `webserver-complex` use the library for [sockets](#sockets). So the container needs a network:
-
-```bash
-ocre run -D /dev/network=net webserver.wasm
-```
-
-## Running with Ocre Runtime
-All compiled .wasm samples are compatible with the [Ocre Runtime](https://github.com/project-ocre/ocre-runtime), which provides a lightweight execution environment for WASI modules.
-
-Example:
-```bash
-ocre run hello-world.wasm
-```
-
-The image has to be in the directory `images` of the [working directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md) of Ocre.
 
 ## OCI images
 
@@ -255,21 +262,9 @@ python3 tools/test_compatibility.py
 
 `tools/needs.txt` and `tools/references.txt` have cases for the needs and the names of images. The unit tests of Ocre use the same files.
 
-## Example Categories
-### Generic Samples
-- [virtual-files](generic/virtual-files/README.md): blink, button, temperature-sensor, temperature-display. Start here: they show how a container uses timers, pins and messages with only its C library
-- blinky
-- hello-world
-- echo-server, a server with the usual functions for sockets
-- filesystem, filesystem-full, shared-filesystem
-- webserver, webserver-complex
-- log_mirror_forwarder
-- messaging: publisher, subscriber, multipublisher-subscriber
-- modbus-client
-
-There are no samples for a single board. The command that creates the container says which pin it gets, so the same image works on every board.
-
 ## Libraries
+
+These are for programs that were written for something else. A new program does not need them, except for [sockets](#sockets): use the virtual files directly.
 
 ### timerfd
 
@@ -285,7 +280,7 @@ target_link_libraries(my-image.wasm
 It uses the [driver `timerfd`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timerfd.md) of Ocre. Without this virtual file, `timerfd_create()` fails with `ENODEV`:
 
 ```sh
-ocre run -D /dev/timerfd=timerfd my-image.wasm
+ocre run -D /dev/timerfd=timerfd my-image
 ```
 
 `timerfd_create()`, `timerfd_settime()` and `timerfd_gettime()` work as in Linux. Only `TFD_TIMER_CANCEL_ON_SET` is not supported, and the only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
@@ -328,7 +323,7 @@ timer_settime(timer, 0, &times, NULL);
 It is on top of `timerfd`, so the container needs the same virtual file:
 
 ```sh
-ocre run -D /dev/timerfd=timerfd my-image.wasm
+ocre run -D /dev/timerfd=timerfd my-image
 ```
 
 This is different from other systems:
@@ -360,7 +355,7 @@ Without CMake, compile the two files together with the program:
 It uses the [driver `net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) of Ocre, so the image needs no functions of the runtime engine for sockets:
 
 ```sh
-ocre run -D /dev/network=net my-image.wasm
+ocre run -D /net=net my-image
 ```
 
 The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`. If the options of the driver do not allow something, such as a server with `-D /net=net,connect`, `bind()` or `connect()` fails with `EACCES`.
@@ -410,6 +405,12 @@ target_link_libraries(my-image.wasm
 
 ### ocre_api
 
+**This library is deprecated.** The compiler gives a warning when a program includes `ocre_api.h`. To use it without the warning, until your program is changed, define `OCRE_API_NO_WARNING`:
+
+```cmake
+target_compile_definitions(my-image.wasm PRIVATE OCRE_API_NO_WARNING)
+```
+
 Older versions of Ocre had the capability `ocre:api`, with functions such as `ocre_timer_create()`. The library `ocre_api` has the same functions and the same header `ocre_api.h`, but it is a part of the container, and uses virtual files. So an old program only has to be compiled again. For a new program, use the virtual files instead: [this page](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/FromOcreApi.md) has a replacement for each function.
 
 Instead of `-k ocre:api`, give the container the virtual files that it needs. They are always in the same places:
@@ -427,13 +428,13 @@ Instead of `-k ocre:api`, give the container the virtual files that it needs. Th
 `LABEL` is the name of the port in the devicetree. `PORT` is the number that the program uses for it. On the B-U585I-IOT02A, 0 is `gpioa`, 1 is `gpiob`, and so on. For example, a program that blinks the LED of this board, with the port 7 and the pin 7, needs:
 
 ```sh
-ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out my-image.wasm
+ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out my-image
 ```
 
 And if it also waits for the button, with the port 2 and the pin 13:
 
 ```sh
-ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image.wasm
+ocre run -D /dev/timerfd=timerfd -D /dev/gpio/7/7=gpio,port=gpioh,pin=7,out -D /dev/gpio/2/13=gpio,port=gpioc,pin=13,pull=up,edge=both my-image
 ```
 
 This needs a version of Ocre where each pin is a [directory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/gpio.md) with the files `value` and `edge`.
@@ -451,4 +452,5 @@ This is different from before:
 - `uname()` is the one of the C library, and knows nothing about the board.
 
 ## Contributing
-Want to add an example? Fork the repo, create your sample under generic/, and submit a pull request. Contributions are welcome
+
+Do you want to add a sample? Create a directory in `samples` with the program, a `CMakeLists.txt` that makes the image, and a `README.md`. Add it to the `CMakeLists.txt` and the table of the samples in the root, and open a pull request.

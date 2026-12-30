@@ -1,59 +1,70 @@
-# Log Mirror and Forwarder
-This example tails a provided log file and mirrors any updates to it to a webpage, and also forwards
-new log lines to a provided MQTT broker.
+# log_mirror_forwarder
 
-The below instructions assume you are running on a Linux host, but it will work on an embedded device
-if you wish to run it there. Note, it does use the websocket library in Mongoose which is fairly
-large and requires a reasonable amount of RAM, so your mileage may vary if running on a non-Linux
-target device.
+Shows a log file in a web page on port 8000. New lines appear there at once. It can also send them to an MQTT server.
 
-## Dependencies
-### Mosquitto (MQTT)
-1. Install:
-    ```bash
-    sudo apt install mosquitto
-    ```
-2. Add to `/etc/mosquitto/mosquitto.conf`:
-    ```
-    # Using this instead of 0.0.0.0 since we don't have firewall rules for blocking external connections
-    listener 1883 127.0.0.1       # only loopback
+These instructions are for Linux. The program needs more memory than the other samples, because it keeps the last 200 lines, and uses a WebSocket for each browser.
 
-    # Testing mode: no auth
-    allow_anonymous true
+It needs these files and directories:
 
-    log_type all
-    ```
-3. Restart
-    ```bash
-    sudo service mosquitto restart
-    ```
+| Path | What it is |
+|------|------------|
+| `/net` | The network, with the driver [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md). It is a server for the web page, and connects to the MQTT server |
+| `/log` | The directory with the log. The name of the file has to be `syslog` |
+| `/web` | The web page. It is a part of the image, so you do not have to give it |
 
-## Container Setup
-The container needs two directories, which are in `fs` here: `fs/web` has the webpage, and `fs/log` the log.
+## Build
 
-1. Mirror syslog to the log directory:
-    ```bash
-    sudo journalctl -f -o short-iso > fs/log/syslog
-    ```
-2. Copy `syslog_webserver.wasm` to the directory `images` of the working directory of Ocre, and create the container. `run.sh` does the same:
-    ```bash
-    ocre run --rm -D /dev/network=net -v "$PWD/fs/log:/log" -v "$PWD/fs/web:/web" syslog_webserver.wasm
-    ```
-3. Open webpage at port 8000
-4. Connect to MQTT broker in web interface using IP and port. A name does not work, because Mongoose looks it up with
-   UDP, which the library for sockets does not have.
+In the root of the repository:
 
-## Test
-(Optional) Subscribe to MQTT:
-    ```
-    mosquitto_sub -t "demo/syslog/lines"
-    ```
+```sh
+cmake -B build
+cmake --build build --target log_mirror_forwarder
+ocre load -t log_mirror_forwarder build/images/log_mirror_forwarder.tar
+```
 
-To test logging, either of the following commands will output logs to syslog:
-    ```
-    sudo systemctl restart avahi-daemon
-    ```
+## Run
 
-    ```
-    sudo apt update
-    ```
+First make a directory with a log:
+
+```sh
+mkdir -p /tmp/log
+echo "The first line" > /tmp/log/syslog
+ocre run --rm -D /net=net -v /tmp/log:/log:ro log_mirror_forwarder
+```
+
+Open http://localhost:8000 in a browser. Then add a line to the log in another terminal, and it appears in the page. `/log` has the same as a text:
+
+```sh
+echo "A new line" >> /tmp/log/syslog
+sleep 1
+curl http://localhost:8000/log
+```
+
+```
+The first line
+A new line
+```
+
+Ctrl-C stops the program. To see the real log of a computer with systemd, write it to the same file:
+
+```sh
+sudo journalctl -f -o short-iso > /tmp/log/syslog
+```
+
+## Send the lines to an MQTT server
+
+1. Install [Mosquitto](https://mosquitto.org), for example with `sudo apt install mosquitto mosquitto-clients`.
+2. Add this to `/etc/mosquitto/mosquitto.conf`. It has no password, so it only accepts programs of the same computer:
+
+   ```
+   listener 1883 127.0.0.1
+   allow_anonymous true
+   ```
+
+3. Restart it with `sudo service mosquitto restart`.
+4. In the web page, enter the address `127.0.0.1` and the port `1883`. A name does not work, because Mongoose looks it up with UDP, which the library for sockets does not have.
+5. Look at the messages:
+
+   ```sh
+   mosquitto_sub -t "demo/syslog/lines"
+   ```
