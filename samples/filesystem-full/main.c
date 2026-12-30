@@ -67,7 +67,13 @@ int main(int argc, char **argv)
     fputc('A', file);
     fputs("Line of text\n", file);
     fprintf(file, "Formatted number: %d\n", 42);
-    fflush(file);
+
+    // The functions above only write to a buffer, so an error such as a full disk can appear here
+    if (fflush(file) != 0 || ferror(file)) {
+        printf("Failed to write \"%s\": %s (%d)\n", FILE_PATH, strerror(errno), errno);
+        fclose(file);
+        return -1;
+    }
 
     // Rewind and read back
     rewind(file);
@@ -87,7 +93,7 @@ int main(int argc, char **argv)
 
     rewind(file);
     int num = 0;
-    fscanf(file, "%*s %*s %d", &num);
+    fscanf(file, "%*[^:]: %d", &num);  // Skips everything before the colon
     printf("fscanf: %d\n", num);
 
     // File positioning
@@ -114,13 +120,13 @@ int main(int argc, char **argv)
     int fd = fileno(file);
     printf("fileno: %d\n", fd);
 
-    // Try freopen (may not be supported)
+    // Open the file again, only for reading
     file = freopen(FILE_PATH, "r", file);
     if (!file) {
         printf("freopen failed: %s (%d)\n", strerror(errno), errno);
-    } else {
-        printf("freopen succeeded\n");
+        return -1;
     }
+    printf("freopen succeeded\n");
 
     rc = fclose(file);
     printf("fclose returned %d\n", rc);

@@ -35,14 +35,22 @@ int main(void)
     }
 
     char line[32];
+    int count;
 
-    for (int count = 1; fgets(line, sizeof(line), tick); count++)
+    for (count = 1; fgets(line, sizeof(line), tick); count++)
     {
         if (dprintf(topic, "Message %d", count) < 0)
         {
             perror("/dev/topic");
             return 1;
         }
+    }
+
+    /* A timer without an option does not run */
+    if (count == 1)
+    {
+        fprintf(stderr, "/dev/tick: The timer does not run. Give it the option every, such as timer,every=1s\n");
+        return 1;
     }
 
     return 0;

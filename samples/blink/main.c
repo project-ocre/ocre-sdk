@@ -34,8 +34,9 @@ int main(void)
     }
 
     char line[32];
+    int count;
 
-    for (int count = 0; fgets(line, sizeof(line), tick); count++)
+    for (count = 0; fgets(line, sizeof(line), tick); count++)
     {
         const char *level = count % 2 ? "0" : "1";
 
@@ -48,6 +49,13 @@ int main(void)
 
         printf("LED: %s\n", level);
         fflush(stdout);
+    }
+
+    /* A timer without an option does not run */
+    if (count == 0)
+    {
+        fprintf(stderr, "/dev/tick: The timer does not run. Give it the option every, such as timer,every=1s\n");
+        return 1;
     }
 
     return 0;

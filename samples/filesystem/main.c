@@ -75,6 +75,13 @@ int main(int argc, char **argv)
     rc = fseek(file, 0, SEEK_SET);
     printf("fseek returned %d\n", rc);
 
+    // fwrite() can only write to a buffer, so an error such as a full disk can appear in the next function
+    if (nitems != strlen(data) + 1 || rc != 0) {
+        printf("Failed to write \"%s\": %s (%d)\n", FILE_PATH, strerror(errno), errno);
+        fclose(file);
+        return -1;
+    }
+
     char buffer[32];
     nitems = fread(buffer, sizeof(char), sizeof(buffer), file);
     printf("fread: %zu bytes\n", nitems);

@@ -34,15 +34,25 @@ int main(void)
     }
 
     char line[32];
+    unsigned int count;
 
-    for (int tenths = 200; fgets(line, sizeof(line), tick); tenths = tenths < 250 ? tenths + 1 : 200)
+    for (count = 0; fgets(line, sizeof(line), tick); count++)
     {
-        /* There is no real sensor in this example */
+        /* There is no real sensor in this example: from 20.0 to 25.0, and again */
+        int tenths = 200 + count % 51;
+
         if (dprintf(temperature, "%d.%d", tenths / 10, tenths % 10) < 0)
         {
             perror("/dev/temperature");
             return 1;
         }
+    }
+
+    /* A timer without an option does not run */
+    if (count == 0)
+    {
+        fprintf(stderr, "/dev/tick: The timer does not run. Give it the option every, such as timer,every=1s\n");
+        return 1;
     }
 
     return 0;
