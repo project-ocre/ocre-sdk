@@ -1302,6 +1302,30 @@ TEST test_threads(size_t size)
 
 #endif
 
+#ifdef __wasi__
+/* With a network that only allows a part, such as "/net=net,connect" or "/net=net,listen=8000" */
+TEST test_limited(const char *allowed)
+{
+    struct sockaddr_in address = ip4(INADDR_ANY, 8000);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(fd >= 0);
+
+    if (strcmp(allowed, "listen"))
+    {
+        CHECK(FAILS(bind(fd, (struct sockaddr *)&address, sizeof(address)), EACCES));
+    }
+    else
+    {
+        CHECK(!bind(fd, (struct sockaddr *)&address, sizeof(address)));
+        CHECK(!listen(fd, 1));
+    }
+
+    CHECK(!close(fd));
+
+    return 0;
+}
+#endif
+
 int main(int argc, char *argv[])
 {
 #ifdef __wasi__
@@ -1309,6 +1333,13 @@ int main(int argc, char *argv[])
     {
         printf("There is no network\n");
         return 2;
+    }
+
+    if (argc > 2 && !strcmp(argv[1], "--limited"))
+    {
+        RUN(test_limited(argv[2]));
+        printf("Sockets work with a limited network\n");
+        return 0;
     }
 
     RUN(test_files(getenv("OCRE_NETWORK") ? getenv("OCRE_NETWORK")

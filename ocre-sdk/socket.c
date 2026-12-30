@@ -514,7 +514,13 @@ static bool is_network(const char *path)
     char file[PATH_SIZE];
     struct stat st;
 
-    return snprintf(file, sizeof(file), "%s/tcp-listen/1", path) < PATH_SIZE && !stat(file, &st) && S_ISSOCK(st.st_mode);
+    if (snprintf(file, sizeof(file), "%s/tcp-listen/1", path) >= PATH_SIZE)
+    {
+        return false;
+    }
+
+    /* The options of the driver can forbid all servers, or this port. Only the driver answers so. */
+    return stat(file, &st) ? errno == EACCES : S_ISSOCK(st.st_mode);
 }
 
 /* It is chosen only once, by the first socket */
