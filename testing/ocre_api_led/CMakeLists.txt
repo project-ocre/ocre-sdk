@@ -4,11 +4,11 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../ocre.cmake)
 
 add_subdirectory(../../ocre-sdk ocre-sdk)
 
-project(blinky-board-generic)
+project(ocre_api_led)
 
-add_executable(blinky-board-generic.wasm main.c)
+add_executable(ocre_api_led.wasm main.c)
 
-target_link_libraries(blinky-board-generic.wasm
+target_link_libraries(ocre_api_led.wasm
     PUBLIC
     ocre_api
 )

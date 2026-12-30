@@ -5,9 +5,9 @@
 
 version: '1'
 
-name: blinky-board-generic
+name: ocre_api_timer
 binaries:
-  - path: build/blinky-board-generic.wasm
+  - path: build/ocre_api_timer.wasm
 
 config:
   environment:

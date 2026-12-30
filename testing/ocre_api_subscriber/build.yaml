@@ -6,9 +6,9 @@
 
 version: '1'
 
-name: subscriber
+name: ocre_api_subscriber
 binaries:
-  - path: build/subscriber.wasm
+  - path: build/ocre_api_subscriber.wasm
 
 config:
   environment:
