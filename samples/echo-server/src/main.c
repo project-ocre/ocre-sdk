@@ -14,7 +14,7 @@
 void handle_client(int client_fd, struct sockaddr_in *client_addr)
 {
     char buffer[BUFFER_SIZE];
-    char client_msg[BUFFER_SIZE];
+    char client_msg[BUFFER_SIZE + 1]; // One more for the end of the text
     ssize_t bytes_received;
     char client_ip[INET_ADDRSTRLEN];
 
@@ -27,6 +27,7 @@ void handle_client(int client_fd, struct sockaddr_in *client_addr)
     // Send greeting message
     if (send(client_fd, GREETING, strlen(GREETING), 0) == -1) {
         perror("send");
+        close(client_fd);
         return;
     }
 
@@ -72,8 +73,8 @@ int main(void)
     printf("Echo server listening on port %d\n", PORT);
     printf("**********************************************\n");
     printf("To connect:\n");
-    printf("1. Find this device's IP: net iface\n");
-    printf("2. Telnet to the device: telnet <IP> 8000\n");
+    printf("1. Find the address of this device\n");
+    printf("2. Telnet to the device: telnet ADDRESS 8000\n");
     printf("3. Type messages to test the echo server!\n");
     printf("**********************************************\n");
     fflush(stdout);

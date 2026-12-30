@@ -47,9 +47,9 @@ int main(void) {
   printf("Web server listening on port: %s\n", HTTP_PORT);
   printf("**********************************************\n");
   printf("To connect:\n");
-  printf("1. Find this device's IP using: net iface\n");
+  printf("1. Find the address of this device\n");
   printf("2. Open your web browser\n");
-  printf("3. Navigate to: http://<IP>:%s\n", HTTP_PORT);
+  printf("3. Navigate to: http://ADDRESS:%s\n", HTTP_PORT);
   printf("**********************************************\n");
   fflush(stdout);
 
