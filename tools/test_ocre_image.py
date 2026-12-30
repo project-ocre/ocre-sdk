@@ -353,6 +353,7 @@ class Build(Test):
         self.assertEqual(image.manifest["config"]["mediaType"], "application/vnd.wasm.config.v0+json")
         layer, = image.manifest["layers"]
         self.assertEqual(layer["mediaType"], "application/wasm")
+        self.assertEqual(layer["annotations"], {"org.opencontainers.image.title": pathlib.Path(self.wasm).name})
         self.assertEqual(image.layer, WASM + b"program")
         self.assertEqual(image.config, {"created": "1970-01-01T00:00:00Z", "os": "wasip1", "architecture": "wasm",
                                         "layerDigests": [layer["digest"]]})

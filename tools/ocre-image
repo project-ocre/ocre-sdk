@@ -595,7 +595,8 @@ def add_platform(layout, options, settings, annotations, platform, path, name, f
     if options.artifact:
         if aot:
             raise ImageError("The format of --artifact cannot say what a compiled file (AOT) needs")
-        layer = layout.add(WASM_LAYER, data)
+        # oras only writes a file that has a name
+        layer = {**layout.add(WASM_LAYER, data), "annotations": {"org.opencontainers.image.title": name}}
         config = layout.add(WASM_CONFIG, to_json({"created": creation_time(), "layerDigests": [layer["digest"]],
                                                   **fields}))
     else:
