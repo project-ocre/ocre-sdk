@@ -262,26 +262,34 @@ def format_reference(reference):
     return text
 
 
+def write_files(files):
+    """With other names first. So a failure leaves all the old files as they were, and nobody sees a part of a new one."""
+    new = {}
+    path = None
+    try:
+        for path, data in files.items():
+            new[path] = os.path.join(os.path.dirname(path), f".{os.urandom(8).hex()}.new")
+            with open(new[path], "xb") as file:
+                file.write(data)
+            if os.path.exists(path):
+                shutil.copymode(path, new[path])
+        for path, source in new.items():
+            os.replace(source, path)
+    except OSError as error:
+        raise OSError(error.errno, error.strerror, path) from None
+    finally:
+        for source in new.values():
+            if os.path.exists(source):
+                os.remove(source)
+
+
 def write_file(path, data):
-    """With another name first. So a failure leaves the old file as it was, and nobody sees a part of the new one."""
     if path.startswith("/dev/") or os.path.exists(path) and not os.path.isfile(path):
         # Nothing can replace /dev/stdout or a pipe
         with open(path, "wb") as file:
             file.write(data)
-        return
-    path = os.path.realpath(path)
-    new = os.path.join(os.path.dirname(path), f".{os.urandom(8).hex()}.new")
-    try:
-        with open(new, "xb") as file:
-            file.write(data)
-        if os.path.exists(path):
-            shutil.copymode(path, new)
-        os.replace(new, path)
-    except OSError as error:
-        raise OSError(error.errno, error.strerror, path) from None
-    finally:
-        if os.path.exists(new):
-            os.remove(new)
+    else:
+        write_files({os.path.realpath(path): data})
 
 
 # Tar files. The module tarfile writes other bytes in other versions of Python, so this does it.
@@ -1044,14 +1052,13 @@ def store(layout, image, name, directory, platform="wasip1/wasm"):
     lock = os.open(directory, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for file, data in files.items():
-            write_file(os.path.join(target, file), data)
         path = os.path.join(directory, "names")
         lines = []
         if os.path.exists(path):
             with open(path, encoding="utf-8") as file:
                 lines = [line for line in file if line.partition("=")[0] != name]
-        write_file(path, "".join([*lines, f"{name}={digest}\n"]).encode())
+        write_files({**{os.path.join(target, file): data for file, data in files.items()},
+                     path: "".join([*lines, f"{name}={digest}\n"]).encode()})
     finally:
         os.close(lock)
 
@@ -1289,10 +1296,12 @@ class Registry:
             raise ImageError(f"{self.host} needs a login. Use 'docker login {self.host}' or 'podman login "
                              f"{self.host}', or give -u USER --password-stdin")
 
-    def request(self, method, url, data=None, content_type=None):
+    def request(self, method, url, data=None, content_type=None, accept=None):
         url = urllib.parse.urljoin(self.url, url)
         for last in (False, True):
             headers = {"Content-Type": content_type} if content_type else {}
+            if accept:
+                headers["Accept"] = accept
             # The place for an upload can be on another server
             if self.authorization and url.startswith(self.url + "/"):
                 headers["Authorization"] = self.authorization
@@ -1333,7 +1342,8 @@ class Registry:
     def add_to_list(self, digest, entry):
         """An old registry needs a list of what belongs to an image, with its digest as the tag"""
         tag = digest.replace(":", "-")
-        status, _, content = self.request("GET", f"/v2/{self.path}/manifests/{tag}")
+        # Without the type, an old registry says that there is none
+        status, _, content = self.request("GET", f"/v2/{self.path}/manifests/{tag}", accept=INDEX)
         if status not in (200, 404):
             raise ImageError(self.reason("The list of the signatures cannot be read", status, content))
         try:

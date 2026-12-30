@@ -8,7 +8,8 @@
 # OUTPUT   The file in the build directory. By default, the name of the target with .tar instead of .wasm
 # NEEDS    What the container needs, such as "led:/dev/led=pin,out"
 # ENV      Environment variables
-# OPTIONS  Any other options of "ocre-image build", such as --version 1.0. A path begins in the source directory
+# OPTIONS  Any other options of "ocre-image build", such as --version 1.0. A path begins in the source directory. They can
+#          have generator expressions
 # CMD      The arguments of the program, if "ocre run" gives none. This is the last one: everything after it is for the
 #          program
 #
@@ -42,18 +43,20 @@ function(ocre_image)
     math(EXPR last "${ARGC} - 1")
     foreach(i RANGE ${last})
         set(value "${ARGV${i}}")
+        # Otherwise, a "$<" would begin a generator expression
+        string(REPLACE "$<" "$<1:$><" literal "${value}")
         if(key STREQUAL "CMD")
-            ocre_image_add(arguments "${value}")
+            ocre_image_add(arguments "${literal}")
         elseif(value MATCHES "^(TARGET|NAME|OUTPUT|NEEDS|ENV|OPTIONS|CMD)$")
             set(key "${value}")
         elseif(key MATCHES "^(TARGET|NAME|OUTPUT)$" AND IMAGE_${key} STREQUAL "")
             set(IMAGE_${key} "${value}")
         elseif(key STREQUAL "NEEDS")
             string(APPEND options " --need")
-            ocre_image_add(options "${value}")
+            ocre_image_add(options "${literal}")
         elseif(key STREQUAL "ENV")
             string(APPEND options " --env")
-            ocre_image_add(options "${value}")
+            ocre_image_add(options "${literal}")
         elseif(key STREQUAL "OPTIONS")
             ocre_image_add(options "${value}")
         else()
@@ -61,11 +64,12 @@ function(ocre_image)
         endif()
     endforeach()
 
-    if(NOT IMAGE_TARGET OR NOT IMAGE_NAME)
+    # A name such as "off" is also one
+    if(IMAGE_TARGET STREQUAL "" OR IMAGE_NAME STREQUAL "")
         message(FATAL_ERROR "ocre_image() needs TARGET and NAME")
     endif()
 
-    if(NOT IMAGE_OUTPUT)
+    if(IMAGE_OUTPUT STREQUAL "")
         string(REGEX REPLACE "\\.wasm$" "" IMAGE_OUTPUT "${IMAGE_TARGET}")
         string(APPEND IMAGE_OUTPUT .tar)
     endif()

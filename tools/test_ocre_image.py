@@ -441,6 +441,22 @@ class Build(Test):
         names = [line.partition("=")[0] for line in (images / "names").read_text().splitlines()]
         self.assertEqual(names, ["b:latest", "a:latest"])
 
+    @unittest.skipUnless(os.name == "posix", "it needs a limit for the size of files")
+    def test_failed_storage(self):
+        """The image for another platform has the same digest. If its files cannot be written, the old ones stay."""
+        images, path = self.directory / "images", str(self.directory / "a.tar")
+        self.build("-t", "a", "-o", path, "--platform", "wasip1/wasm", "--platform", f"wasip1/arm={self.aot}",
+                   "--env", "A=" + "x" * 5000, self.wasm)
+        self.assertEqual(self.run_tool("store", str(images), path).returncode, 0)
+        # Its layer is there, so the first file that is too large is one of the settings
+        self.assertEqual(self.run_tool("store", "--platform", "wasip1/arm", str(self.directory / "other"), path)
+                         .returncode, 0)
+        shutil.copytree(self.directory / "other/layers", images / "layers", dirs_exist_ok=True)
+        before = {file: file.read_bytes() for file in images.rglob("*") if file.is_file()}
+        self.fails("File too large", "store", "--platform", "wasip1/arm", str(images), path,
+                   preexec_fn=self.limit_files)
+        self.assertEqual({file: file.read_bytes() for file in images.rglob("*") if file.is_file()}, before)
+
     @unittest.skipUnless(os.name == "posix", "it needs flock()")
     def test_storage_is_locked(self):
         """The files of an image and its name belong together, so nobody else writes them at the same time"""
@@ -1001,6 +1017,9 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
             return self.answer(201, **({"OCI_Subject": subject["digest"]} if subject else {}))
         if self.command == "GET" and path.endswith("/manifests"):
             data = server.manifests.get(path[len("/v2/"):-len("/manifests")] + ":" + name)
+            # The registry of Docker does the same
+            if data and b'"manifests"' in data and ocre_image.INDEX not in self.headers.get("Accept", ""):
+                data = None
             return self.answer(200, data) if data else self.answer(404)
         return self.answer(404)
 
@@ -1657,14 +1676,18 @@ class CMakeFunction(Test):
             set(IMAGE_OUTPUT other)
             ocre_image(TARGET hello.wasm NAME a NEEDS "a:/a=null,about=x; y"
             "b:/b=null,about=x\\, y" ENV "A=1;2" "B=" "C=\"q\" \$HOME `x` %" OPTIONS --description ""
-            CMD "" "a b" "[x" "y]" "p;q" "" ENV NAME x "\${Y}" "" "a]==]b" "]==" "]===]==]" "]=")"""))
+            CMD "$<1:b>c" "$<$<1:" "" "a b" "[x" "y]" "p;q" "" ENV NAME x "\${Y}" "" "a]==]b" "]==" "]===]==]" "]=")"""))
         config = Image((self.directory / "a source (x)/a build/hello.tar").read_bytes()).config["config"]
-        self.assertEqual(config["Cmd"], ["", "a b", "[x", "y]", "p;q", "", "ENV", "NAME", "x", "${Y}", "",
+        self.assertEqual(config["Cmd"], ["$<1:b>c", "$<$<1:", "", "a b", "[x", "y]", "p;q", "", "ENV", "NAME", "x", "${Y}", "",
                                          "a]==]b", "]==", "]===]==]", "]="])
         self.assertEqual(config["Env"], ["A=1;2", "B=", "C=\"q\" $HOME `x` %"])
         self.assertEqual(config["Labels"], {
             "org.opencontainers.image.description": "", "org.project-ocre.need.a": "/a=null,about=x; y",
             "org.project-ocre.need.b": "/b=null,about=x\\, y"})
+        # For CMake, this is also a value that is false
+        self.assertIsNone(self.cmake("ocre_image(TARGET hello.wasm NAME off OUTPUT off OPTIONS --version $<1:1.0>)"))
+        image = Image((self.directory / "a source (x)/a build/off").read_bytes())
+        self.assertEqual(image.config["config"]["Labels"], {"org.opencontainers.image.version": "1.0"})
 
     def check_files(self, generator):
         """The image is made again if one of its files changes, is added or is removed, and only then"""
