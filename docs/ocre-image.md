@@ -61,7 +61,7 @@ These options can be used more than once: `--need`, `--capability`, `--platform`
 
 If the image needs a protocol that is [experimental](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/protocols/README.md#names-are-a-promise), or if it only runs on some processors, there is a line that begins with `Note:` in the standard error. The image is still made.
 
-The same options and files always make the same image, with the same digest. With `--compression gzip`, this also needs the same version of zlib.
+The same options and files always make the same image, with the same digest. With `--compression gzip`, this also needs the same version of zlib. A signature is different each time, so the file with it is too, but not the digest of the image.
 
 An image that is over one of the [limits of Ocre](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#limits) is not made. The limit for the files is the one on Linux, which is 4096 with the directories. If there are more than 256, which is the usual limit of a board, there is only a note.
 
@@ -158,7 +158,7 @@ If something is not right, no file is written, and an older one with the same na
 | `The image needs a name: -t NAME` | Add `-t` |
 | `The WebAssembly file is missing` | Write the file at the end, after the options |
 | `--sign-key is empty` | In a script, a variable is probably not set. This is the same for some other options |
-| `'hello.tar' is also a file for the image, so it cannot be the output` | Write the image to another place, outside of the directories of `--file` |
+| `'hello.tar' is also a file for the image, so it cannot be the output` | Write the image, or the file of `--depfile`, to another place, outside of the directories of `--file` |
 | `The image cannot be written to a terminal. Use -o FILE` | Do this, or use a pipe |
 | `'...' is not a name for an image, such as ghcr.io/user/hello:1.0` | Check the [rules for names](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#names). For example, uppercase letters are only possible in the tag |
 | `There is no 'docker.io/hello'. Its name is 'docker.io/library/hello'` | Use your own name in `docker.io`, such as `docker.io/user/hello` |
@@ -171,7 +171,7 @@ If something is not right, no file is written, and an older one with the same na
 | `The need 'led' has something that Ocre does not know: ...` | Check the spelling. The rest of the message has the known protocols, or the words of this one |
 | `There are two needs with the name 'log'` | Give each need another name. Only the [protocol](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#several-needs-with-the-same-protocol) can be the same |
 | `'Env' has 300 entries. The limit of Ocre is 256` | Use fewer of them. `Cmd` are the arguments of the program, and the other names are like the options |
-| `With the directories, there are 5000 files. The limit of Ocre is 4096` | Put fewer files into the image, or several of them into one |
+| `With the directories, there are more than 4096 files. This is the limit of Ocre` | Put fewer files into the image, or several of them into one |
 | `--env: 'MODE' is there twice` | Remove one of them. This is the same for `--volume`, `--file`, `--expose` and `--label` |
 | `'org.project-ocre.x' belongs to Ocre. Use --need, --memory, --capability or --runtime` | These options write the labels of Ocre, and check the value |
 | `The format of --artifact has no place for arguments, needs and other settings. Only --version, --license, --source and --description are possible` | Make a normal image, without `--artifact` |

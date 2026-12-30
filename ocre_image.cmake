@@ -17,10 +17,21 @@
 
 set(OCRE_IMAGE_TOOL ${CMAKE_CURRENT_LIST_DIR}/tools/ocre-image)
 
+# Add a value to the code of a command. Nothing between [==[ and ]==] has a meaning. If the value has the end in it, this
+# takes more "=". The last "]" of the value can also be the beginning of the end.
+function(ocre_image_add code value)
+    set(equals "==")
+    string(FIND "${value}]" "]${equals}]" position)
+    while(NOT position EQUAL -1)
+        string(APPEND equals "=")
+        string(FIND "${value}]" "]${equals}]" position)
+    endwhile()
+    set(${code} "${${code}} [${equals}[\n${value}]${equals}]" PARENT_SCOPE)
+endfunction()
+
 function(ocre_image)
     # A list of CMake cannot have every text, for example one with a ";" or only one "[". So the options are not a list,
-    # but the code of the command, where nothing between [==[ and ]==] has a meaning. After CMD, everything is for the
-    # program, also the name of one of ours.
+    # but the code of the command. After CMD, everything is for the program, also the name of one of ours.
     set(key "")
     set(options "")
     set(arguments "")
@@ -32,17 +43,19 @@ function(ocre_image)
     foreach(i RANGE ${last})
         set(value "${ARGV${i}}")
         if(key STREQUAL "CMD")
-            string(APPEND arguments " [==[\n${value}]==]")
+            ocre_image_add(arguments "${value}")
         elseif(value MATCHES "^(TARGET|NAME|OUTPUT|NEEDS|ENV|OPTIONS|CMD)$")
             set(key "${value}")
         elseif(key MATCHES "^(TARGET|NAME|OUTPUT)$" AND IMAGE_${key} STREQUAL "")
             set(IMAGE_${key} "${value}")
         elseif(key STREQUAL "NEEDS")
-            string(APPEND options " --need [==[\n${value}]==]")
+            string(APPEND options " --need")
+            ocre_image_add(options "${value}")
         elseif(key STREQUAL "ENV")
-            string(APPEND options " --env [==[\n${value}]==]")
+            string(APPEND options " --env")
+            ocre_image_add(options "${value}")
         elseif(key STREQUAL "OPTIONS")
-            string(APPEND options " [==[\n${value}]==]")
+            ocre_image_add(options "${value}")
         else()
             message(FATAL_ERROR "ocre_image() does not know '${value}'")
         endif()
