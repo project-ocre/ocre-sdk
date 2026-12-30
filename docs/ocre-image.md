@@ -45,7 +45,7 @@ Usage: `ocre-image build -t NAME [-o FILE] [OPTION...] FILE [ARGUMENT...]`
 | `--platform PLATFORM[=FILE]` | The [platform](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#platform). The default is `wasip1/wasm`. The older names `wasi` and `wasm32` become `wasip1` and `wasm`. More than one makes an image for [several platforms](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#several-platforms): the ones with `=FILE` have their own program, and the others use the `FILE` at the end. If all of them have one, there is no `FILE` at the end, and no arguments |
 | `-e NAME=VALUE`, `--env NAME=VALUE` | An environment variable. `ocre run -e` can replace it |
 | `--volume PATH` | A directory where the program [writes](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#volumes) |
-| `--file PATH=FILE` | Another file in the image, which the program can [only read](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#files-of-an-image). If `FILE` is a directory, this is everything in it. A link becomes the file where it leads |
+| `--file PATH=FILE` | Another file in the image, which the program can [only read](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#files-of-an-image). If `FILE` is a directory, this is everything in it. A link becomes the file where it leads. A link to another directory is only possible as `FILE` itself, and not inside of it |
 | `--expose PORT` | A port of a server, such as `80` or `53/udp`. It is only information |
 | `--version TEXT`, `--license TEXT`, `--source URL`, `--description TEXT` | Information for the user, in the usual [labels of OCI](https://github.com/opencontainers/image-spec/blob/main/annotations.md). The license is one of the names of SPDX, such as `Apache-2.0` |
 | `--label NAME=VALUE` | Any other label. The name cannot begin with `org.project-ocre.` |
@@ -78,7 +78,7 @@ The file of `--from` is in the format TOML, and needs Python 3.11 or newer. The 
 | The long name of any other option, without `--`, such as `tag` or `memory` | A text |
 
 - Paths in it start in the directory of this file, and not in the current one. A `sign-key` with `://` or with `pkcs11:` at the start is an address, and not a path.
-- An option in the command replaces the one in the file. For a list, both are used.
+- An option in the command replaces the one in the file. If an option can be used more than once, both are used. The arguments of the program in the command replace all the ones in the file.
 - The file says what the image is, and not where it goes. So `output`, `output-storage`, `depfile` and `from` are not possible in it.
 
 ### ocre-image store

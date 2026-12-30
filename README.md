@@ -197,7 +197,7 @@ ocre_image(TARGET hello.wasm NAME ghcr.io/user/hello:1.0
 
 `OPTIONS` can have any other option of `ocre-image build`. A path in it begins in the directory of this `CMakeLists.txt`, and not in the build directory. `CMD` is the last one, and everything after it is for the program. `OUTPUT` changes the name of the file.
 
-The image is made again if the program changes, or a file that the options name, or something in a directory of `--file`. A value can have every character except a new line. The generators for Make and Ninja work with CMake 3.20, and the ones for Xcode and Visual Studio need 3.21.
+The image is made again if the program changes, or a file that the options name, or something in a directory of `--file`. A value can have every character except a new line. Only `OPTIONS` can have generator expressions, such as `--file /data=$<TARGET_FILE:data>`. The generators for Make and Ninja work with CMake 3.20, and the ones for Xcode and Visual Studio need 3.21.
 
 ### Upload it to a registry
 
