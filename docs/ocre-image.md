@@ -32,27 +32,27 @@ Makes a tar file with an image, for `ocre load`, `ocre-image push`, Docker or Po
 
 Usage: `ocre-image build -t NAME [-o FILE] [OPTION...] FILE [ARGUMENT...]`
 
-`FILE` is the WebAssembly file. In the image, it is in the directory `/`, with the same name. Each `ARGUMENT` is a default argument of the program, which `ocre run` can replace. The options must come before `FILE`, because everything after it is for the program.
+`FILE` is the WebAssembly file. In the image, it is in the directory `/`, with the same name. Each `ARGUMENT` is a default argument of the program, which `ocre run` can replace. The options must come before `FILE`, because everything after it is for the program. A `--` between them is possible.
 
 | Option | What it does |
 |--------|--------------|
 | `-t NAME`, `--tag NAME` | The [name](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#names) of the image. It is always necessary. Without a tag in it, the tag is `latest`. A digest is not possible |
-| `-o FILE`, `--output FILE` | The file for the image. Without it, or with `-`, this is the standard output, but not a terminal. The digest then goes to the standard error |
+| `-o FILE`, `--output FILE` | The file for the image. Without it, or with `-`, this is the standard output, but not a terminal. The digest then goes to the standard error. It cannot be a file that the image is made from |
 | `--need NAME:NEED` | Something that the program [needs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#needs), such as `led:/dev/led=pin,out,optional`. Each one has another name. At most 32 |
 | `--memory SIZE` | The memory that the container needs, such as `512K` or `2M`. The same as `--need memory:memory=SIZE` |
 | `--capability NAME` | A [capability](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#capabilities) that it needs. The same as `--need NAME:capability=NAME`. In the name of the need, everything except a-z and 0-9 is a `-`, as in `ocre-shared-heap` for `ocre:shared_heap`. Add `,optional` if the program also works without it |
 | `--runtime ENGINE/INTERFACE` | The only [runtime engine](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#the-runtime-engine) that can run it, such as `wamr/wasip1`. Usually not necessary |
-| `--platform PLATFORM[=FILE]` | The [platform](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#platform). The default is `wasip1/wasm`. More than one makes an image for [several platforms](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#several-platforms): the ones with `=FILE` have their own program, and the others use the `FILE` at the end. If all of them have one, there is no `FILE` at the end, and no arguments |
+| `--platform PLATFORM[=FILE]` | The [platform](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#platform). The default is `wasip1/wasm`. The older names `wasi` and `wasm32` become `wasip1` and `wasm`. More than one makes an image for [several platforms](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#several-platforms): the ones with `=FILE` have their own program, and the others use the `FILE` at the end. If all of them have one, there is no `FILE` at the end, and no arguments |
 | `-e NAME=VALUE`, `--env NAME=VALUE` | An environment variable. `ocre run -e` can replace it |
 | `--volume PATH` | A directory where the program [writes](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#volumes) |
-| `--file PATH=FILE` | Another file in the image, which the program can [only read](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#files-of-an-image). If `FILE` is a directory, this is everything in it |
+| `--file PATH=FILE` | Another file in the image, which the program can [only read](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#files-of-an-image). If `FILE` is a directory, this is everything in it. A link becomes the file where it leads |
 | `--expose PORT` | A port of a server, such as `80` or `53/udp`. It is only information |
 | `--version TEXT`, `--license TEXT`, `--source URL`, `--description TEXT` | Information for the user, in the usual [labels of OCI](https://github.com/opencontainers/image-spec/blob/main/annotations.md). The license is one of the names of SPDX, such as `Apache-2.0` |
 | `--label NAME=VALUE` | Any other label. The name cannot begin with `org.project-ocre.` |
 | `--compression none`, `--compression gzip` | If the layer is compressed. The default is `none`, because a board needs [more memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#layers) for the other one |
 | `--artifact` | Makes a [Wasm OCI Artifact](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#what-ocre-reads), for other programs that only read this format. It has no settings. So of the ones above, only `-t`, `-o`, `--platform`, `--version`, `--license`, `--source` and `--description` are possible, and the program has no arguments |
 | `--from FILE.toml` | Reads the options [from a file](#options-in-a-file) |
-| `--sign-key FILE` | [Signs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) the image with this private key. `ocre-image` does not read the file: it gives its name to the program that signs |
+| `--sign-key FILE` | [Signs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) the image with this private key. `ocre-image` does not read the file: it gives its name to the program that signs. So it does not notice a key of another type that also has 256 bits, such as `secp256k1`. Only Ocre then refuses the public key |
 | `--sign-with PROGRAM` | The program that signs: `openssl`, which is the default, or `cosign`. With `cosign`, `--sign-key` can be everything that it accepts as a key |
 | `--output-storage DIR` | Writes the image into the [directory `images`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md#images) of Ocre, and not to a file. The builds of the firmware use it. It cannot be used together with `-o` |
 
@@ -61,6 +61,8 @@ These options can be used more than once: `--need`, `--capability`, `--platform`
 If the image needs a protocol that is [experimental](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/protocols/README.md#names-are-a-promise), or if it only runs on some processors, there is a line that begins with `Note:` in the standard error. The image is still made.
 
 The same options and files always make the same image, with the same digest. With `--compression gzip`, this also needs the same version of zlib.
+
+An image that is over one of the [limits of Ocre](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#limits) is not made. The limit for the files is the one on Linux, which is 4096 with the directories. If there are more than 256, which is the usual limit of a board, there is only a note.
 
 #### Options in a file
 
@@ -74,7 +76,7 @@ The file of `--from` is in the format TOML, and needs Python 3.11 or newer. The 
 | `artifact` | `true` or `false` |
 | The long name of any other option, without `--`, such as `tag` or `memory` | A text |
 
-- Paths in it start in the directory of this file, and not in the current one.
+- Paths in it start in the directory of this file, and not in the current one. A `sign-key` with `://` or with `pkcs11:` at the start is an address, and not a path.
 - An option in the command replaces the one in the file. For a list, both are used.
 - The file says what the image is, and not where it goes. So `output`, `output-storage` and `from` are not possible in it.
 
@@ -84,7 +86,9 @@ Writes images into the directory `images` of a [working directory](https://githu
 
 Usage: `ocre-image store [--platform PLATFORM] DIR FILE...`
 
-`DIR` is the directory `images`. It is created if it does not exist. Each `FILE` is as for [`ocre-image push`](#ocre-image-push).
+`DIR` is the directory `images`. It is created if it does not exist. Each `FILE` is as for [`ocre-image push`](#ocre-image-push). An image that `ocre load` would refuse is refused here too, except that `ocre-image` does not know which processor and which runtime engine the device has.
+
+Several commands can write into the same `DIR` at the same time. A compressed layer is stored without its compression, as on a board, so `ocre save` does not work for this image.
 
 | Option | What it does |
 |--------|--------------|
@@ -146,12 +150,14 @@ These are the messages that need an explanation. The other ones say which value 
 
 ### If ocre-image build fails
 
-If something is not right, no file is written.
+If something is not right, no file is written, and an older one with the same name stays as it is.
 
 | Message | What to do |
 |---------|------------|
 | `The image needs a name: -t NAME` | Add `-t` |
 | `The WebAssembly file is missing` | Write the file at the end, after the options |
+| `--sign-key is empty` | In a script, a variable is probably not set. This is the same for some other options |
+| `'hello.tar' is also a file for the image, so it cannot be the output` | Write the image to another place, outside of the directories of `--file` |
 | `The image cannot be written to a terminal. Use -o FILE` | Do this, or use a pipe |
 | `'...' is not a name for an image, such as ghcr.io/user/hello:1.0` | Check the [rules for names](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#names). For example, uppercase letters are only possible in the tag |
 | `There is no 'docker.io/hello'. Its name is 'docker.io/library/hello'` | Use your own name in `docker.io`, such as `docker.io/user/hello` |
@@ -163,6 +169,8 @@ If something is not right, no file is written.
 | `The need 'led' is not valid: ...` | Correct it. [This](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#the-labels-of-a-need) is how to write a need |
 | `The need 'led' has something that Ocre does not know: ...` | Check the spelling. The rest of the message has the known protocols, or the words of this one |
 | `There are two needs with the name 'log'` | Give each need another name. Only the [protocol](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#several-needs-with-the-same-protocol) can be the same |
+| `'Env' has 300 entries. The limit of Ocre is 256` | Use fewer of them. `Cmd` are the arguments of the program, and the other names are like the options |
+| `With the directories, there are 5000 files. The limit of Ocre is 4096` | Put fewer files into the image, or several of them into one |
 | `--env: 'MODE' is there twice` | Remove one of them. This is the same for `--volume`, `--file`, `--expose` and `--label` |
 | `'org.project-ocre.x' belongs to Ocre. Use --need, --memory, --capability or --runtime` | These options write the labels of Ocre, and check the value |
 | `The format of --artifact has no place for arguments, needs and other settings. Only --version, --license, --source and --description are possible` | Make a normal image, without `--artifact` |
@@ -173,6 +181,16 @@ If something is not right, no file is written.
 | `There is no program 'openssl', which has to sign the image` | Install it, or use `--sign-with cosign` |
 | `'openssl' did not sign the image` | Its own message is in the lines before. Usually the password or the file of the key is wrong |
 | `The key has to be of the type ECDSA P-256` | [Create one](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) of this type |
+
+### If ocre-image store fails
+
+| Message | What to do |
+|---------|------------|
+| `hello:1.0 cannot be stored. ...` | The rest of the message is the reason, as `ocre load` would say it. Build the image again |
+| `hello:1.0 cannot be stored. It has no program for the platform wasip1/wasm. Use --platform` | Do this, with the platform of the device |
+| `'hello.tar' has an image without a name` | Build the image with `-t` |
+
+The messages about the file are the ones of [`ocre-image push`](#if-ocre-image-push-fails).
 
 ### If ocre-image push fails
 

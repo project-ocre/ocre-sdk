@@ -301,7 +301,7 @@ class Build(Test):
         self.assertLess(max(sizes[:5]), min(sizes[5:]))
 
         # Without another file
-        self.assertEqual(self.image("--platform", "wasi/wasm=" + self.wasm).config["os"], "wasi")
+        self.assertEqual(self.image("--platform", "wasip1/wasm=" + self.wasm).config["os"], "wasip1")
         result = self.build("-t", "a", "--platform", "wasip1/arm=" + self.aot,
                             "--platform", "wasip1/xtensa=" + self.aot)
         self.assertIn(b"Without the platform wasip1/wasm", result.stderr)
@@ -341,7 +341,8 @@ class Build(Test):
         (site / "directory").symlink_to(site / "b")
         self.fails("link to a directory", "build", "-t", "a", "--file", f"/web={site}", self.wasm)
         (site / "directory").unlink()
-        for i in range(252):
+        # The directories count too: there are 3 of them, and 3 files
+        for i in range(249):
             (site / f"{i}").write_bytes(b"")
         self.assertNotIn(b"A board", self.build("-t", "a", "--file", f"/web={site}", self.wasm).stderr)
         (site / "more").write_bytes(b"")
@@ -418,6 +419,125 @@ class Build(Test):
                        *more, self.wasm)
         self.fails("cannot be used together", "build", "-t", "a", "--output-storage", str(images), "-o", "x", self.wasm)
 
+    def test_parallel_storage(self):
+        """Two images with the same layer. The second one is stored when the first one is about to rename its file."""
+        images = self.directory / "images"
+        arguments = ["build", "--output-storage", str(images), "-t"]
+        replace = os.replace
+        others = []
+
+        def replace_later(source, target):
+            if not others:
+                others.append(self.run_tool(*arguments, "b", self.wasm))
+            replace(source, target)
+
+        with unittest.mock.patch.object(ocre_image.os, "replace", replace_later), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(ocre_image.main([*arguments, "a", self.wasm]), 0, errors.getvalue())
+        self.assertEqual(others[0].returncode, 0, others[0].stderr)
+        names = [line.partition("=")[0] for line in (images / "names").read_text().splitlines()]
+        self.assertEqual(names, ["b:latest", "a:latest"])
+
+    def foreign(self, *layers, pack=None, index=None, config=None, **more):
+        """The file of an image as another program could write it. The layers are lists of names, or of
+        tarfile.TarInfo, with contents, or the bytes of the file. The index has the fields for its entry."""
+        layout = ocre_image.Layout()
+        descriptors, digests = [], []
+        for layer in layers or [[("hello.wasm", WASM)]]:
+            data = io.BytesIO(layer if isinstance(layer, bytes) else b"")
+            with tarfile.open(fileobj=data, mode="w") if not data.getvalue() else contextlib.nullcontext() as archive:
+                for name, content in layer if archive else []:
+                    member = name if isinstance(name, tarfile.TarInfo) else tarfile.TarInfo(name)
+                    member.size = len(content)
+                    archive.addfile(member, io.BytesIO(content))
+            data = data.getvalue()
+            digests.append(ocre_image.digest_of(data))
+            descriptors.append(layout.add(ocre_image.LAYER + ("+gzip" if pack else ""), pack(data) if pack else data))
+        config = layout.add(ocre_image.CONFIG, ocre_image.to_json({
+            "os": "wasip1", "architecture": "wasm", "config": config or {"Entrypoint": ["/hello.wasm"]},
+            "rootfs": {"type": "layers", "diff_ids": digests}, **more}))
+        image = layout.add(ocre_image.MANIFEST, ocre_image.to_json({
+            "schemaVersion": 2, "mediaType": ocre_image.MANIFEST, "config": config, "layers": descriptors}))
+        if index is not None:
+            image = layout.add(ocre_image.INDEX, ocre_image.to_json({
+                "schemaVersion": 2, "mediaType": ocre_image.INDEX, "manifests": [{**image, **index}]}))
+        layout.images = [{**image, "annotations": {ocre_image.NAME_ANNOTATION: "a:1"}}]
+        count = len(list(self.directory.glob("foreign-*")))
+        return self.write(f"foreign-{count}.tar", layout.to_bytes())
+
+    def stored(self, path):
+        """Returns its settings"""
+        images = self.directory / "images"
+        shutil.rmtree(images, ignore_errors=True)
+        result = self.run_tool("store", str(images), path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        info, = images.glob("sha256-*/info")
+        return dict(line.split("=", 1) for line in info.read_text().split("\0") if line)
+
+    @staticmethod
+    def link(name, target, kind=tarfile.SYMTYPE):
+        member = tarfile.TarInfo(name)
+        member.type, member.linkname = kind, target
+        return member, b""
+
+    def test_store_like_ocre(self):
+        """What "ocre load" accepts from other programs"""
+        for system, architecture in (("wasi", "wasm"), ("wasi", "wasm32"), ("wasip1", "wasm")):
+            fields = {"os": system, "architecture": architecture}
+            for index in (None, {}, {"platform": fields}):
+                with self.subTest(fields=fields, index=index):
+                    self.assertEqual(self.stored(self.foreign(index=index, **fields))["platform"], "wasip1/wasm")
+        program = ("lib/real.wasm", WASM)
+        for links in ([self.link("hello.wasm", "lib/real.wasm")], [self.link("hello.wasm", "/lib/../../lib/real.wasm")],
+                      [self.link("a", "lib"), self.link("hello.wasm", "a/real.wasm")],
+                      [self.link("a/b", "/lib/real.wasm"), self.link("hello.wasm", "a/b")],
+                      [self.link("hello.wasm", "lib/real.wasm", tarfile.LNKTYPE)]):
+            info = self.stored(self.foreign([program, *links]))
+            self.assertEqual((info["program"], info["program_offset"]), ("hello.wasm", "512"))
+        # Several parts, one after the other
+        self.stored(self.foreign(pack=lambda data: gzip.compress(data[:700]) + gzip.compress(data[700:])))
+        # The program of another runtime engine
+        self.stored(self.foreign([("hello.wasm", b"text")], os="other", architecture="script"))
+        self.assertNotIn("created", self.stored(self.foreign(created="yesterday")))
+        self.assertIn("created", self.stored(self.foreign(created="2026-12-30T09:15:00.123Z")))
+
+    def test_store_refuses(self):
+        """The same as "ocre load", because later it would only fail on the board"""
+        need = {"Entrypoint": ["/hello.wasm"], "Labels": {"org.project-ocre.need.a": "nonsense"}}
+        platform = {"platform": {"os": "wasip1", "architecture": "arm"}}
+        for message, path in (
+                ("The need 'a' is not valid", self.foreign(config=need)),
+                ("is a component", self.foreign([("hello.wasm", b"\0asm\x0d\0\1\0")])),
+                ("is a program for Linux", self.foreign([("hello.wasm", b"\x7fELF\2\1\1\0")])),
+                ("no label 'org.project-ocre.aot'", self.foreign([("hello.wasm", AOT)], architecture="arm")),
+                ("has no program for the platform", self.foreign(index=platform)),
+                ("is empty", self.foreign([("hello.wasm", b"")], os="other")),
+                ("does not say its platform", self.foreign(os="")),
+                ("does not say which program", self.foreign(config={"Env": ["A=B"]})),
+                ("is not NAME=VALUE", self.foreign(config={"Cmd": ["/hello.wasm"], "Env": ["A"]})),
+                ("257 entries", self.foreign(config={"Cmd": ["/hello.wasm"] * 257})),
+                ("absolute path of a directory", self.foreign(config={"Cmd": ["/hello.wasm"], "Volumes": {"a": {}}})),
+                ("has no file", self.foreign([self.link("hello.wasm", "hello.wasm")])),
+                ("is a link to nothing", self.foreign([self.link("hello.wasm", "x", tarfile.LNKTYPE)])),
+                ("is a device", self.foreign([("hello.wasm", WASM), self.link("x", "", tarfile.FIFOTYPE)])),
+                ("has '..' in it", self.foreign([("hello.wasm", WASM), ("../x", b"")])),
+                ("is not a directory", self.foreign([("hello.wasm", WASM), self.link("a", "b"), ("a/x", b"")])),
+                ("has 33 layers", self.foreign(*[[("hello.wasm", WASM)]] * 33)),
+                ("another platform than the image", self.foreign(index={
+                    "platform": {"os": "wasip1", "architecture": "wasm"}}, architecture="arm")),
+                # A compressed layer that does not say so
+                ("is not a valid image", self.foreign(gzip.compress(ocre_image.tar([("hello.wasm", WASM, 0o644)])))),
+                ("is not a valid image", self.foreign(pack=lambda data: data)),
+                ("is not a valid image", self.foreign(pack=lambda data: gzip.compress(data)[:-9]))):
+            with self.subTest(message=message):
+                self.fails(message, "store", str(self.directory / "images"), path)
+        self.assertFalse((self.directory / "images").exists())
+        # A small file can become very large
+        with unittest.mock.patch.object(ocre_image, "MAX_LAYER", 1000):
+            self.assertEqual(len(ocre_image.read_layer(gzip.compress(bytes(1000)), "gzip")), 1000)
+            with self.assertRaisesRegex(ocre_image.ImageError, "larger than 1 GB"):
+                ocre_image.read_layer(gzip.compress(bytes(1001)), "gzip")
+
     def test_store(self):
         tar, images = str(self.directory / "a.tar"), self.directory / "images"
         platforms = ["--platform", "wasip1/wasm", "--platform", "wasip1/arm=" + self.aot]
@@ -437,14 +557,20 @@ class Build(Test):
         self.fails("Artifact", "store", str(images), tar)
         self.fails("not a tar file", "store", str(images), self.wasm)
 
-    def layered(self, *layers, config=None):
-        """An image with these layers, which are lists of names and contents. Returns what is wrong with it."""
-        packed = [ocre_image.tar((name, data, 0o644) for name, data in layer) for layer in layers]
-        try:
-            _, index, member = ocre_image.find_program(config or {"Entrypoint": ["/a/b.wasm"]}, packed)
-        except ocre_image.ImageError as error:
-            return str(error)
-        return packed[index][member.offset_data:member.offset_data + member.size]
+    def others(self, *layers):
+        """How many other files an image with these layers has. They are lists of names."""
+        packed = []
+        for names in layers:
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as archive:
+                for name in names:
+                    member = tarfile.TarInfo(name.rstrip("/"))
+                    member.type = tarfile.DIRTYPE if name.endswith("/") else tarfile.REGTYPE
+                    member.size = 0 if name.endswith("/") else len(WASM)
+                    archive.addfile(member, io.BytesIO(WASM))
+            packed.append(data.getvalue())
+        info = ocre_image.describe({"os": "wasip1", "architecture": "wasm", "config": {"Cmd": ["a/b.wasm"]}}, packed)
+        return int(re.search(rb"others=(\d+)", info)[1])
 
     def test_others(self):
         for expected, *layers in (
@@ -453,19 +579,25 @@ class Build(Test):
                 (2, ["a/b.wasm", "web/x"]),
                 (4, ["a/b.wasm", "a/c", "web/", "web/x", "web/y"]),
                 (1, ["a/b.wasm", "web/x"], ["web/.wh.x", "web/"]),
+                # The directory stays
+                (1, ["a/b.wasm", "web/x"], ["web/.wh.x"]),
                 (0, ["a/b.wasm", "web/x"], [".wh.web"]),
                 (2, ["a/b.wasm", "web/x", "web/y/z"], ["web/.wh..wh..opq", "web/n"]),
                 (1, ["a/b.wasm", "web/x"], ["web"])):
-            packed = []
-            for names in layers:
-                data = io.BytesIO()
-                with tarfile.open(fileobj=data, mode="w") as archive:
-                    for name in names:
-                        member = tarfile.TarInfo(name.rstrip("/"))
-                        member.type = tarfile.DIRTYPE if name.endswith("/") else tarfile.REGTYPE
-                        archive.addfile(member)
-                packed.append(data.getvalue())
-            self.assertEqual(expected, ocre_image.count_others("a/b.wasm", packed), layers)
+            self.assertEqual(expected, self.others(*layers), layers)
+
+    def layered(self, *layers, config=None):
+        """An image with these layers, which are lists of names and contents. Returns what is wrong with it."""
+        packed = [ocre_image.tar((name, WASM + data, 0o644) for name, data in layer) for layer in layers]
+        try:
+            info = ocre_image.describe({"os": "wasip1", "architecture": "wasm",
+                                        "config": config or {"Entrypoint": ["/a/b.wasm"]}}, packed)
+        except ocre_image.ImageError as error:
+            return str(error)
+        fields = dict(line.split("=", 1) for line in info.decode().split("\0") if line)
+        offset, size = int(fields["program_offset"]), int(fields["program_size"])
+        content, = {data for data in packed if hashlib.sha256(data).hexdigest() == fields["program_layer"]}
+        return content[offset + len(WASM):offset + size]
 
     def test_layers(self):
         low, high = [("a/b.wasm", b"low")], [("./a/b.wasm", b"high")]
@@ -490,6 +622,125 @@ class Build(Test):
                             "--need", "d:/d=random", self.wasm)
         self.assertIn(b"experimental, and can change in a later Ocre: pin, random, timer\n", result.stderr)
         self.assertNotIn(b"Note", self.build("-t", "a", "--need", "a:/a=null", self.wasm).stderr)
+
+    def test_separator(self):
+        """As in other programs, "--" can be before the file"""
+        self.assertEqual(self.image("--", self.wasm, "--", "a").config["config"]["Cmd"], ["--", "a"])
+        self.fails("file is missing", "build", "-t", "a", "--")
+
+    def test_empty_values(self):
+        """A script can have a variable that is not set"""
+        for option, message in (("--sign-key", "--sign-key is empty"), ("-o", "--output is empty"),
+                                ("--output-storage", "--output-storage is empty"),
+                                ("--memory", "'' is not a size"), ("--runtime", "--runtime is ENGINE/INTERFACE"),
+                                ("--from", "")):
+            with self.subTest(option=option):
+                self.fails(message, "build", "-t", "a", option, "", self.wasm)
+        if sys.version_info >= (3, 11):
+            path = self.write("a.toml", b'tag = "a"\nmemory = "2M"')
+            self.fails("is not a size", "build", "--from", path, "--memory", "", self.wasm)
+            path = self.write("b.toml", b'sign-key = ""')
+            self.fails("--sign-key is empty", "build", "--from", path, "-t", "a", self.wasm)
+
+    def test_older_platform_names(self):
+        """They become the ones that Ocre uses"""
+        for name in ("wasi/wasm", "wasi/wasm32", "wasip1/wasm32"):
+            self.assertEqual(self.image("--platform", name, self.wasm).config, self.image(self.wasm).config)
+        self.fails("platform is there twice", "build", "-t", "a", "--platform", "wasi/wasm", "--platform", "wasip1/wasm",
+                   self.wasm)
+
+    def limit_files(self):
+        """In the new process: a file cannot be larger than this, as if the disk was full"""
+        import resource
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+
+    @unittest.skipUnless(os.name == "posix", "it needs a limit for the size of files")
+    def test_failed_output(self):
+        """The old file stays, and nothing else is left"""
+        output, images = self.write("a.tar", b"old"), self.directory / "images"
+        large = self.write("large.wasm", WASM + bytes(10000))
+        before = sorted(os.listdir(self.directory))
+        self.fails("a.tar': File too large", "build", "-t", "a", "-o", output, large, preexec_fn=self.limit_files)
+        self.assertEqual(pathlib.Path(output).read_bytes(), b"old")
+        self.assertEqual(before, sorted(os.listdir(self.directory)))
+        self.fails("File too large", "build", "-t", "a", "--output-storage", str(images), large,
+                   preexec_fn=self.limit_files)
+        self.assertEqual([], [path for path in images.rglob("*") if path.is_file()])
+
+    @unittest.skipUnless(os.name == "posix", "it needs /dev/stdout and named pipes")
+    def test_other_outputs(self):
+        expected = self.build("-t", "a", self.wasm).stdout
+        digest = b"sha256:" + hashlib.sha256(Image(expected).blob(Image(expected).top)).hexdigest().encode() + b"\n"
+        self.assertEqual(self.build("-t", "a", "-o", "/dev/stdout", self.wasm).stdout, expected + digest)
+        # Also if it leads to a file, which nothing may replace
+        with open(self.directory / "out", "w+b") as file:
+            command = [sys.executable, str(PROGRAM), "build", "-t", "a", "-o", "/dev/stdout", self.wasm]
+            subprocess.run(command, stdout=file, stderr=subprocess.DEVNULL, check=True)
+            self.assertEqual(os.fstat(file.fileno()).st_ino, (self.directory / "out").stat().st_ino)
+
+        os.mkfifo(self.directory / "pipe")
+        with open(self.directory / "copy", "wb") as file:
+            reader = subprocess.Popen(["cat", str(self.directory / "pipe")], stdout=file)
+        self.addCleanup(reader.wait)
+        self.addCleanup(reader.kill)
+        self.build("-t", "a", "-o", str(self.directory / "pipe"), self.wasm)
+        self.assertTrue((self.directory / "pipe").is_fifo())
+        reader.wait(60)
+        self.assertEqual((self.directory / "copy").read_bytes(), expected)
+
+        # A link stays a link, and the permissions stay too
+        target = pathlib.Path(self.write("target", b"old"))
+        target.chmod(0o600)
+        (self.directory / "link").symlink_to(target)
+        self.build("-t", "a", "-o", str(self.directory / "link"), self.wasm)
+        self.assertTrue((self.directory / "link").is_symlink())
+        self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (expected, 0o600))
+
+    def test_output_is_input(self):
+        before = pathlib.Path(self.wasm).read_bytes()
+        self.fails("cannot be the output", "build", "-t", "a", "-o", self.wasm, self.wasm)
+        self.assertEqual(pathlib.Path(self.wasm).read_bytes(), before)
+        # Otherwise, each image would have the one before in it
+        path = str(self.directory / "a.tar")
+        self.build("-t", "a", "-o", path, "--file", f"/x={self.directory}", self.wasm)
+        self.fails("cannot be the output", "build", "-t", "a", "-o", path, "--file", f"/x={self.directory}", self.wasm)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "it needs named pipes")
+    def test_pipe_as_input(self):
+        """This would wait until somebody writes into it"""
+        path = str(self.directory / "pipe")
+        os.mkfifo(path)
+        self.fails("pipe' is not a file", "build", "-t", "a", "--file", "/a=" + path, self.wasm, timeout=60)
+        self.fails("pipe' is not a file", "build", "-t", "a", path, timeout=60)
+
+    def test_limits(self):
+        """An image that is over one of them would only fail when Ocre loads it"""
+        for option, value in (("--label", "l{}=x"), ("--env", "E{}=x"), ("--expose", "{}"), ("--volume", "/v{}")):
+            options = [f"{option}={value.format(i)}" for i in range(1, 258)]
+            with self.subTest(option=option):
+                self.build("-t", "a", *options[:256], self.wasm)
+                self.fails("257 entries. The limit of Ocre is 256", "build", "-t", "a", *options, self.wasm)
+        self.build("-t", "a", self.wasm, *["x"] * 256)
+        self.fails("'Cmd' has 257 entries", "build", "-t", "a", self.wasm, *["x"] * 257)
+
+        # Ocre also counts the directories
+        site = self.directory / "site"
+        for i in range(2047):
+            (site / str(i)).mkdir(parents=True)
+            (site / str(i) / "x").write_bytes(b"")
+        self.assertIn(b"has 4096 files", self.build("-t", "a", "--file", f"/w={site}", self.wasm).stderr)
+        (site / "x").write_bytes(b"")
+        self.fails("there are 4097 files. The limit of Ocre is 4096", "build", "-t", "a", "--file", f"/w={site}",
+                   self.wasm)
+
+        # The program and the files together. The real limit would need a lot of memory.
+        size = len(ocre_image.tar([("hello.wasm", WASM + b"program", 0o755), ("a", bytes(3000), 0o644)]))
+        arguments = ["build", "-t", "a", "-o", str(self.directory / "out"), "--file",
+                     "/a=" + self.write("a", bytes(3000)), self.wasm]
+        for limit, status in ((size, 0), (size - 1, 1)):
+            with unittest.mock.patch.object(ocre_image, "MAX_LAYER", limit), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(ocre_image.main(arguments), status)
 
     def test_arguments(self):
         """Everything after the file is for the program, whatever it is"""
@@ -554,7 +805,7 @@ class Build(Test):
             ("--file is /PATH=FILE", "-t", "a", "--file", "a=" + self.wasm, self.wasm),
             ("has '..' in it", "-t", "a", "--file", "/a/../b=" + self.wasm, self.wasm),
             ("cannot be in it", "-t", "a", "--file", "/a=" + self.wasm, "--file", "/a/b=" + self.wasm, self.wasm),
-            ("'/hello.wasm' is a file, so", "-t", "a", "--file", "/hello.wasm/b=" + self.wasm, self.wasm),
+            ("'/hello.wasm' is not a directory, so", "-t", "a", "--file", "/hello.wasm/b=" + self.wasm, self.wasm),
             ("'/hello.wasm' is the program", "-t", "a", "--file", "/hello.wasm=" + self.wasm, self.wasm),
             ("'a' is there twice", "-t", "a", "--file", "/a=" + self.wasm, "--file", "//a=" + self.wasm, self.wasm),
             ("begin with '.wh.'", "-t", "a", "--file", "/a/.wh.b/c=" + self.wasm, self.wasm),
@@ -980,6 +1231,21 @@ class Sign(Test):
             (programs / "cosign").write_text(script)
             self.fails("cannot read the signature of cosign", "build", "-t", "a", "-o", "x.tar", "--sign-with", "cosign",
                        "--sign-key", self.key, self.wasm)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "it needs Python 3.11")
+    def test_address_of_key(self):
+        """It is not a file next to the file with the options"""
+        script = self.directory / "bin" / "cosign"
+        script.parent.mkdir()
+        script.write_text('#!/bin/sh\necho "$@" > "$HOME/arguments"\nexit 1\n')
+        script.chmod(0o755)
+        self.environment["PATH"] = f"{script.parent}:{self.environment['PATH']}"
+        for key, expected in (("pkcs11:token=a;slot-id=1", "pkcs11:token=a;slot-id=1"), ("env://KEY", "env://KEY"),
+                              ("a.key", str(self.directory / "a.key"))):
+            path = self.write("a.toml", b'tag = "a"\nprogram = "hello.wasm"\nsign-with = "cosign"\nsign-key = "%s"' %
+                              key.encode())
+            self.fails("did not sign", "build", "--from", path)
+            self.assertIn(f"--key {expected} ", (self.directory / "arguments").read_text())
 
     def test_errors(self):
         output = self.directory / "a.tar"
