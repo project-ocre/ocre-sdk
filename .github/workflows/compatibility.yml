@@ -38,5 +38,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The older one refuses images that are not for Linux or Windows
+      - name: Use the image store of containerd in Docker
+        run: |
+          [ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
+          jq '.features["containerd-snapshotter"] = true' /etc/docker/daemon.json > daemon.json
+          sudo mv daemon.json /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{.ServerVersion}} {{.DriverStatus}}'
+
       - name: Test
         run: python3 -B tools/test_compatibility.py

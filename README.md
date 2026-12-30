@@ -100,7 +100,7 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 
 | Option | What it does |
 |--------|--------------|
-| `-t NAME` | The name: `ghcr.io/user/hello:1.0`, or `hello:1.0` for an image that only stays on this computer. Docker only finds an image with a full name |
+| `-t NAME` | The name: `ghcr.io/user/hello:1.0`, or `hello:1.0` for an image that only stays on this computer. Docker only finds an image with a full name, and it needs the [containerd image store](https://docs.docker.com/engine/storage/containerd/) for images that are not for Linux |
 | `-o FILE` | The tar file. Without it, the standard output |
 | `--need NAME:NEED` | Something that the container [needs](#needs) |
 | `--capability NAME` | A capability that it needs, such as `filesystem`. Add `,optional` if it also works without |
