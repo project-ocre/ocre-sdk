@@ -669,9 +669,38 @@ def find_program(config, layers):
     raise ImageError(f"The image has no file '/{printable(path)}'")
 
 
+def count_others(program, layers):
+    """How many files, directories and links the image has, without the program and the directories above it"""
+    files = {}
+    for number, layer in enumerate(layers):
+        def remove(path, itself, number=number):
+            for name in [name for name, (_, added) in files.items() if added < number and
+                         (name.startswith(path + "/" if path else "") or itself and name == path)]:
+                del files[name]
+
+        with tarfile.open(fileobj=io.BytesIO(layer)) as archive:
+            for member in archive:
+                path = os.path.normpath("/" + member.name).lstrip("/")
+                directory, name = os.path.split(path)
+                if name == ".wh..wh..opq":
+                    remove(directory, False)
+                elif name.startswith(".wh."):
+                    if not name.startswith(".wh..wh."):
+                        remove(os.path.join(directory, name[len(".wh."):]), True)
+                elif path:
+                    if not member.isdir():
+                        remove(path, False)
+                    files[path] = (member.isdir(), number)
+    names = set(files)
+    for name in files:
+        while name := os.path.dirname(name):
+            names.add(name)
+    return sum(name != program and not program.startswith(name + "/") for name in names)
+
+
 def describe(config, layers):
     """What Ocre needs to know to start the program, as in struct ocre_oci_info"""
-    settings = config.get("config") or {}
+    settings = dict(config.get("config") or {})
     program, index, member = find_program(settings, layers)
     digests = [digest_of(layer).partition(":")[2] for layer in layers]
     labels = settings.get("Labels") or {}
@@ -680,8 +709,10 @@ def describe(config, layers):
     fields += [(field, labels[OCRE + field]) for field in ("runtime", "aot") if OCRE + field in labels]
     fields += [("workdir", settings["WorkingDir"])] if settings.get("WorkingDir") else []
     fields += [("program", program), ("program_layer", digests[index]), ("program_offset", member.offset_data),
-               ("program_size", member.size), ("size", sum(map(len, layers)))]
+               ("program_size", member.size), ("size", sum(map(len, layers))),
+               ("others", count_others(program, layers))]
     fields += [("layer", digest) for digest in digests]
+    settings["Volumes"] = list(dict.fromkeys(clean_path(path) for path in settings.get("Volumes") or []))
     for field, key in (("entrypoint", "Entrypoint"), ("cmd", "Cmd"), ("env", "Env"), ("volume", "Volumes"),
                        ("port", "ExposedPorts")):
         fields += [(field, value) for value in settings.get(key) or []]
