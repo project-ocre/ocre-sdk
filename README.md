@@ -108,6 +108,7 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 | `--runtime ENGINE/INTERFACE` | The only runtime engine that can run it. Normally, Ocre chooses one |
 | `--env NAME=VALUE` | An environment variable. `ocre run -e` replaces it |
 | `--volume PATH` | A directory where the program writes |
+| `--file PATH=FILE` | Another file in the image, or all the files of a directory. The program can only read them, except in a `--volume` |
 | `--expose PORT` | A port where it is a server. This is only information |
 | `--version`, `--license`, `--source`, `--description` | Information for people and registries |
 | `--label NAME=VALUE` | Any other information |
