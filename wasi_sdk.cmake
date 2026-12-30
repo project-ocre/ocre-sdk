@@ -6,8 +6,14 @@
 
 set(WASI_SDK_VERSION 29)
 
+# A relative path starts in the directory where the command runs, but the samples are built in other directories. For a
+# variable of the command line, CMake makes it absolute here, because of the type PATH
+if(DEFINED CACHE{WASI_SDK_PATH})
+    set(WASI_SDK_PATH "${WASI_SDK_PATH}" CACHE PATH "Directory of the WASI SDK")
+endif()
+
 if(NOT WASI_SDK_PATH AND DEFINED ENV{WASI_SDK_PATH})
-    set(WASI_SDK_PATH $ENV{WASI_SDK_PATH})
+    get_filename_component(WASI_SDK_PATH "$ENV{WASI_SDK_PATH}" ABSOLUTE BASE_DIR "$ENV{PWD}")
 endif()
 
 if(NOT WASI_SDK_PATH AND EXISTS /opt/wasi-sdk/share/cmake/wasi-sdk.cmake)
