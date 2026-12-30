@@ -31,4 +31,13 @@ fseek returned 0
 fread: 14 bytes
 buffer read = Hello, World!
 fclose returned 0
+opendir: /folder
+opendir OK! dir = 0x11440
+Directory listing for: /folder
+  .. (type: 3)
+  . (type: 3)
+  test.txt (type: 4)
+closedir
 ```
+
+The number after `dir` and the order of the list can be different.

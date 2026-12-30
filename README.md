@@ -6,7 +6,7 @@ A container does not need functions of Ocre. It uses the ones of its C library, 
 
 ## Build your first sample
 
-You need Git, CMake 3.20 or newer, Make or Ninja, and Python 3.8 or newer. You do not need Docker. CMake downloads the compiler by itself, which is about 120 MB.
+You need Git, CMake 3.20 or newer, Make or Ninja, and Python 3.8 or newer. You do not need Docker. CMake downloads the compiler by itself, which is about 120 MB. If you only have Ninja, and not Make, use `cmake -B build -G Ninja` instead of `cmake -B build`, here and in the pages of the samples.
 
 ```sh
 git clone https://github.com/project-ocre/ocre-sdk.git
@@ -15,7 +15,7 @@ cmake -B build
 cmake --build build --target hello-world
 ```
 
-This makes the image `build/images/hello-world.tar`. Run it with [Ocre](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md):
+This makes the image `build/images/hello-world.tar`. To run it, [install Ocre](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Packages.md), and then:
 
 ```sh
 ocre load -t hello-world build/images/hello-world.tar
@@ -23,6 +23,8 @@ ocre run --rm hello-world
 ```
 
 `-t` gives the image a short name. Without it, the name is the one in the file: `ghcr.io/project-ocre/samples/hello-world:latest`. If you change the program, build and load it again.
+
+If you have built Ocre as in its [quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md) instead, `ocre` only works in its build directory. So go there, and give `ocre load` the whole path of the image. In a container of Docker, the image has to be in a directory that the container can see, such as the one of `ocre-runtime`.
 
 Then continue with [blink](samples/blink/README.md), which shows how a program uses virtual files.
 
@@ -358,7 +360,7 @@ It uses the [driver `net`](https://github.com/project-ocre/ocre-runtime/blob/mai
 ocre run -D /net=net my-image
 ```
 
-The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`. If the options of the driver do not allow something, such as a server with `-D /net=net,connect`, `bind()` or `connect()` fails with `EACCES`.
+The library looks for the network in `/dev/network`, and then in `/net`, which is where `-k networking` puts it. For another path, set the environment variable `OCRE_NETWORK` of the container, for example with `-e OCRE_NETWORK=/my/network`. Without a network, `socket()` fails with `ENETDOWN`. If the options of the driver do not allow something, such as a server with `-D /net=net,connect`, `bind()` or `connect()` fails with `EACCES`. The images of the samples say that they need it in `/net`, so there `ocre run` refuses another path.
 
 It works with IPv4 and IPv6, with and without `O_NONBLOCK`, with `poll()` and `select()`, and with [threads](#posix-timers) if `OCRE_THREADS` is set.
 

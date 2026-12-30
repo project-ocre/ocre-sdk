@@ -31,3 +31,10 @@ The images are also in `ghcr.io/project-ocre/testing/NAME`.
 | `timerfd`, `timerfd_threads` | Test the library [`ocre_timerfd`](../README.md#timerfd), without and with threads | |
 
 The programs that test a library end with the exit code 0 if everything works. Some of them need `/dev/timerfd`. Their images say so, and Ocre then adds it by itself.
+
+`socket` and `socket_threads` have another test, for a network that only allows a part. Give them the options of the driver, and say what is allowed:
+
+```sh
+ocre run --rm -D /net=net,connect socket --limited connect
+ocre run --rm -D /net=net,listen=8000 socket --limited listen
+```
