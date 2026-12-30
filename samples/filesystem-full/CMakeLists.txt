@@ -16,7 +16,7 @@ target_compile_options(filesystem-full.wasm
 
 target_link_options(filesystem-full.wasm
     PRIVATE
-    -z stack-size=1024          # Probably larger than needed
+    -z stack-size=8192
     -Wl,--initial-memory=65536  # Minimum size of linear memory
     -Wl,--max-memory=65536      # Maximum size of linear memory
 )
