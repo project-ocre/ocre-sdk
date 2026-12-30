@@ -6,15 +6,17 @@
 
 """Check the images of the samples and of the programs for tests, which the build of this repository makes.
 
-Every image is read with skopeo. The ones that need nothing of Ocre also run in Podman with crun. It uses the container of
-oci_tools.py, so it needs Docker.
+Every image is read with skopeo, and has to need what is in the lists here. The ones that need nothing of Ocre also run in
+Podman with crun. It uses the container of oci_tools.py, so it needs Docker.
 """
 
 import argparse
+import io
 import json
 import pathlib
 import re
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -24,6 +26,46 @@ from oci_tools import PODMAN_RUN, docker
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SAMPLE = "samples/hello-world"
 BANNER = "powered by Ocre"
+
+# What each image needs, without the texts for the user. The ones that are not here need nothing
+NEEDS = {
+    "button": ["/dev/button=pin,edge"],
+    "echo-server": ["/net=network,listen"],
+    "filesystem": ["capability=filesystem"],
+    "filesystem-full": ["capability=filesystem"],
+    "log_mirror_forwarder": ["/log=directory,ro", "/net=network,connect,listen"],
+    "modbus-client": ["/net=network,listen"],
+    "ocre_api": ["/dev/bus=topics", "/dev/gpio/2/13/edge=topic,ro", "/dev/gpio/2/13/value=file,ro",
+                 "/dev/gpio/led0/value=file", "/dev/timerfd=timerfd"],
+    "ocre_api_led": ["/dev/timerfd=timerfd"],
+    "ocre_api_publisher": ["/dev/timerfd=timerfd"],
+    "ocre_api_subscriber": ["/dev/bus=topics,ro"],
+    "ocre_api_timer": ["/dev/timerfd=timerfd"],
+    "publisher": ["/dev/topic=topic,wo"],
+    "shared-filesystem-reader": ["/shared=directory,ro"],
+    "shared-filesystem-writer": ["/shared=directory"],
+    "subscriber": ["/dev/bus=topics,ro"],
+    "temperature-display": ["/dev/temperature=topic,ro"],
+    "temperature-sensor": ["/dev/temperature=topic,wo"],
+    "timer": ["/dev/timerfd=timerfd"],
+    "timerfd": ["/dev/timerfd=timerfd"],
+    "timerfd_threads": ["/dev/timerfd=timerfd"],
+    "webserver": ["/net=network,listen"],
+    "webserver-complex": ["/net=network,listen"],
+}
+
+VOLUMES = {"shared-filesystem-writer": ["/shared"]}
+
+PORTS = {
+    "echo-server": ["8000/tcp"],
+    "log_mirror_forwarder": ["8000/tcp"],
+    "modbus-client": ["1502/tcp"],
+    "webserver": ["8000/tcp"],
+    "webserver-complex": ["8000/tcp"],
+}
+
+# The files besides the program, with the ones of this repository that they come from
+FILES = {"log_mirror_forwarder": {"web/index.html": "samples/log_mirror_forwarder/web/index.html"}}
 
 box = None
 options = None
@@ -51,6 +93,21 @@ def tearDownModule():
         box.remove()
 
 
+def read_files(name):
+    """The files in all the layers of an image, with their content"""
+    files = {}
+    with tarfile.open(options.images / f"{name}.tar") as image:
+        def blob(digest):
+            return image.extractfile("blobs/" + digest.replace(":", "/")).read()
+
+        index = json.load(image.extractfile("index.json"))
+        for layer in json.loads(blob(index["manifests"][0]["digest"]))["layers"]:
+            with tarfile.open(fileobj=io.BytesIO(blob(layer["digest"]))) as content:
+                files.update({entry.name.lstrip("./"): content.extractfile(entry).read()
+                              for entry in content if entry.isfile()})
+    return files
+
+
 class Images(unittest.TestCase):
     def test_every_image(self):
         images = find_images()
@@ -67,6 +124,15 @@ class Images(unittest.TestCase):
                 self.assertEqual("Apache-2.0", labels["org.opencontainers.image.licenses"])
                 self.assertTrue(labels["org.opencontainers.image.source"])
                 self.assertTrue(labels["org.opencontainers.image.description"])
+                needs = [value.split(",about=")[0] for label, value in labels.items()
+                         if label.startswith("org.project-ocre.need.")]
+                self.assertEqual(NEEDS.get(name, []), sorted(needs))
+                self.assertEqual(VOLUMES.get(name, []), sorted(config["config"].get("Volumes", {})))
+                self.assertEqual(PORTS.get(name, []), sorted(config["config"].get("ExposedPorts", {})))
+                files = read_files(name)
+                self.assertEqual(b"\0asm", files.pop(f"{name}.wasm")[:4])
+                self.assertEqual({path: (ROOT / source).read_bytes() for path, source in FILES.get(name, {}).items()},
+                                 files)
 
 
 class Podman(unittest.TestCase):
