@@ -10,4 +10,4 @@ else()
     set(CMAKE_TOOLCHAIN_FILE ${WASI_SDK_PATH}/share/cmake/wasi-sdk.cmake)
 endif()
 
-set(CMAKE_EXE_LINKER_FLAGS "-Wl,--import-memory -Wl,--export-memory -Wl,--strip-all -Wl,--max-memory=4194304")
+set(CMAKE_EXE_LINKER_FLAGS "-Wl,--strip-all -Wl,--max-memory=4194304")
