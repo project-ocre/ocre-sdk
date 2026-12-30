@@ -525,6 +525,13 @@ TEST test_refused(void)
             }
 
             CHECK(FAILS(getpeername(client, (struct sockaddr *)&address, &size), ENOTCONN));
+
+            /* This does not take the reason away */
+            if (i == 2)
+            {
+                CHECK(get_int(client, SOL_SOCKET, SO_ERROR) == ECONNREFUSED);
+                CHECK(get_int(client, SOL_SOCKET, SO_ERROR) == 0);
+            }
         }
 
         CHECK(!close(client));
@@ -861,6 +868,18 @@ TEST test_names(const char *own_name)
     CHECK(FAILS(connect(fd, list->ai_addr, list->ai_addrlen), EINPROGRESS));
     CHECK(wait_for(fd, POLLOUT));
     CHECK(get_int(fd, SOL_SOCKET, SO_ERROR) == EHOSTUNREACH);
+    CHECK(!close(fd));
+
+    /* getpeername() does not take the reason away. Here and not only in test_refused(), because Linux refuses a connection
+     * to itself at once. */
+    struct sockaddr_in address;
+    socklen_t size = sizeof(address);
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    CHECK(FAILS(connect(fd, list->ai_addr, list->ai_addrlen), EINPROGRESS));
+    CHECK(wait_for(fd, POLLOUT));
+    CHECK(FAILS(getpeername(fd, (struct sockaddr *)&address, &size), ENOTCONN));
+    CHECK(get_int(fd, SOL_SOCKET, SO_ERROR) == EHOSTUNREACH);
+    CHECK(get_int(fd, SOL_SOCKET, SO_ERROR) == 0);
     CHECK(!close(fd));
     freeaddrinfo(list);
 #endif
