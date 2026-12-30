@@ -16,7 +16,6 @@ add_executable(log_mirror_forwarder.wasm
 target_compile_options(log_mirror_forwarder.wasm
     PRIVATE
     -Os -Wno-unknown-attributes
-    -D_WASI_EMULATED_PTHREAD
 )
 target_link_options(log_mirror_forwarder.wasm
     PRIVATE
