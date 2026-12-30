@@ -272,6 +272,18 @@ static struct item *manage_locked(int fd)
     return item;
 }
 
+/* After open(), which can take minutes. In the meantime, another thread can have set a timeout or O_NONBLOCK, and the item
+ * was still UNUSED, so the file does not know it. opened_nonblock is how the file was opened. */
+static void update_file_locked(struct item *item, bool opened_nonblock)
+{
+    const bool nonblock = item->nonblock || item->managed;
+
+    if (nonblock != opened_nonblock && __wasi_fd_fdstat_set_flags(item->fd, nonblock ? __WASI_FDFLAGS_NONBLOCK : 0))
+    {
+        item->managed = false;
+    }
+}
+
 static int64_t get_ms(void)
 {
     struct timespec now = {0};
@@ -623,6 +635,7 @@ static int open_server(const struct item *item, uint16_t port)
 
     if (current)
     {
+        update_file_locked(current, item->nonblock || item->managed);
         current->state = BOUND;
         current->bound = true;
         current->port = port;
@@ -820,6 +833,7 @@ int connect(int fd, const struct sockaddr *in, socklen_t size)
 
     if (current)
     {
+        update_file_locked(current, nonblock || item.managed);
         current->state = nonblock || item.managed ? CONNECTING : CONNECTED;
         current->peer = address;
     }
@@ -1395,7 +1409,8 @@ static bool set_item_nonblock(int fd, bool nonblock)
     struct item *item = find_locked(fd);
     const bool found = item && (item->state == UNUSED || item->managed);
 
-    if (found)
+    /* Also for the others, because connect() needs it again after a failure */
+    if (item)
     {
         item->nonblock = nonblock;
     }
