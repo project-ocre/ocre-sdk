@@ -6,7 +6,7 @@
 
  */
 
-/* Test of the functions for timerfd. Except for the last part, it also passes on Linux without Ocre. It needs
+/* Test of the functions for timerfd. Except for the parts for WASI, it also passes on Linux without Ocre. It needs
  * "-D /dev/timerfd=timerfd". The exit code is 0 if everything works. */
 
 #include <errno.h>
@@ -16,6 +16,14 @@
 #include <stdio.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
+
+#if defined(__wasi__) && defined(_REENTRANT)
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <sys/stat.h>
+#define TEST_THREADS
+#endif
 
 #define CHECK(condition)                                                              \
     do                                                                                \
@@ -129,6 +137,89 @@ static int test_clock(clockid_t clock)
     return 0;
 }
 
+#ifdef TEST_THREADS
+
+/* timerfd_settime() gets the old time with fstat(), and then sets the new one with write(). With the linker option --wrap,
+ * the library calls the functions here instead of fstat() and pthread_mutex_lock(). So the other thread always begins
+ * exactly between the two steps. The first one goes on when the other one is finished, or waits for the lock. One of them
+ * always happens, so this does not depend on the time. */
+static int timer;
+static pthread_t other;
+static bool start_other;
+static _Thread_local bool is_other;
+static atomic_bool go_on;
+static struct itimerspec other_old;
+
+int __real_fstat(int fd, struct stat *st);
+int __real_pthread_mutex_lock(pthread_mutex_t *mutex);
+
+static void *set_other(void *arg)
+{
+    const struct itimerspec value = times(100000, 3000);
+
+    is_other = true;
+    const int ret = timerfd_settime(timer, 0, &value, &other_old);
+    go_on = true;
+
+    return ret ? arg : NULL;
+}
+
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    if (is_other)
+    {
+        go_on = true;
+    }
+
+    return __real_pthread_mutex_lock(mutex);
+}
+
+int __wrap_fstat(int fd, struct stat *st)
+{
+    const int ret = __real_fstat(fd, st);
+
+    if (start_other)
+    {
+        start_other = false;
+
+        /* The other thread can set go_on before pthread_create() returns */
+        if (pthread_create(&other, NULL, set_other, &timer))
+        {
+            return -1;
+        }
+
+        while (!go_on)
+        {
+            usleep(1000);
+        }
+    }
+
+    return ret;
+}
+
+static int test_two_threads(void)
+{
+    const struct itimerspec value = times(100000, 2000);
+    struct itimerspec old;
+    void *failed = &timer;
+
+    timer = timerfd_create(CLOCK_MONOTONIC, 0);
+    CHECK(timer >= 0 && !set(timer, 0, 100000, 1000));
+    start_other = true;
+    CHECK(!timerfd_settime(timer, 0, &value, &old));
+    CHECK(!pthread_join(other, &failed) && !failed);
+
+    /* Each one gets what it has replaced: 1 s, and then 2 s */
+    CHECK(old.it_interval.tv_sec == 1);
+    CHECK(other_old.it_interval.tv_sec == 2);
+    CHECK(!timerfd_gettime(timer, &old) && old.it_interval.tv_sec == 3);
+    CHECK(!close(timer));
+
+    return 0;
+}
+
+#endif
+
 int main(void)
 {
     CHECK(!test_clock(CLOCK_MONOTONIC));
@@ -142,7 +233,12 @@ int main(void)
     CHECK(FAILS(set(fd, TFD_TIMER_CANCEL_ON_SET | TFD_TIMER_ABSTIME, 1, 1), EINVAL));
 #endif
 
+#ifdef TEST_THREADS
+    CHECK(!test_two_threads());
+    printf("timerfd works, with threads\n");
+#else
     printf("timerfd works\n");
+#endif
 
     return 0;
 }
