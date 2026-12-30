@@ -18,9 +18,9 @@ static void my_timer_function(void)
     static bool led_state = false;
     static int blink_count = 0;
 
-    // Active-low: RESET (low) = ON, SET (high) = OFF
-    int ret = led_state ? ocre_gpio_set_by_name("led0", OCRE_GPIO_PIN_RESET)
-                        : ocre_gpio_set_by_name("led0", OCRE_GPIO_PIN_SET); 
+    // Ocre knows the board, so for a pin with a name, SET is always ON
+    int ret = led_state ? ocre_gpio_set_by_name("led0", OCRE_GPIO_PIN_SET)
+                        : ocre_gpio_set_by_name("led0", OCRE_GPIO_PIN_RESET);
 
     if (ret != 0)
     {
