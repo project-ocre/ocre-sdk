@@ -4,7 +4,12 @@
 #define MODBUS_TCP_ADDRESS  "tcp://0.0.0.0:" MODBUS_TCP_PORT
 
 #define MODBUS_HEADER_SIZE   7
+#define MODBUS_MAX_SIZE      260  // The longest request, with its header
 #define MODBUS_MAX_REGISTERS 64
+
+// Each connection needs some stack and memory, so there is a limit. The stack in CMakeLists.txt has room for them. The one
+// that waits for clients is one of them
+#define MAX_CONNECTIONS 20
 
 static uint16_t holding_registers[MODBUS_MAX_REGISTERS] = {0};
 
@@ -34,20 +39,28 @@ static void send_exception(struct mg_connection *c, uint8_t unit_id,
     mg_send(c, response, sizeof(response));
 }
 
+// One complete request
 static void handle_modbus(struct mg_connection *c, const uint8_t *buf, size_t len) {
-    if (len < MODBUS_HEADER_SIZE + 1) return;
-
     uint16_t transaction_id = (buf[0] << 8) | buf[1];
     uint8_t unit_id = buf[6];
     uint8_t function_code = buf[7];
 
     switch (function_code) {
         case 0x03: { // Read Holding Registers
-            if (len < MODBUS_HEADER_SIZE + 5) break;
+            if (len != MODBUS_HEADER_SIZE + 5) {
+                send_exception(c, unit_id, transaction_id, function_code, 0x03); // Illegal data value
+                return;
+            }
+
             uint16_t start = (buf[8] << 8) | buf[9];
             uint16_t count = (buf[10] << 8) | buf[11];
 
-            if (start + count > MODBUS_MAX_REGISTERS || count > 125) {
+            if (count == 0 || count > 125) {
+                send_exception(c, unit_id, transaction_id, function_code, 0x03);
+                return;
+            }
+
+            if (start + count > MODBUS_MAX_REGISTERS) {
                 send_exception(c, unit_id, transaction_id, function_code, 0x02); // Illegal data address
                 return;
             }
@@ -72,7 +85,11 @@ static void handle_modbus(struct mg_connection *c, const uint8_t *buf, size_t le
         }
 
         case 0x06: { // Write Single Register
-            if (len < MODBUS_HEADER_SIZE + 5) break;
+            if (len != MODBUS_HEADER_SIZE + 5) {
+                send_exception(c, unit_id, transaction_id, function_code, 0x03);
+                return;
+            }
+
             uint16_t reg = (buf[8] << 8) | buf[9];
             uint16_t value = (buf[10] << 8) | buf[11];
 
@@ -92,11 +109,33 @@ static void handle_modbus(struct mg_connection *c, const uint8_t *buf, size_t le
     }
 }
 
-static void modbus_slave_handler(struct mg_connection *c, int ev, void *ev_data) {
-    if (ev == MG_EV_READ) {
-        handle_modbus(c, (const uint8_t *)c->recv.buf, c->recv.len);
-        mg_iobuf_del(&c->recv, 0, c->recv.len);  // Clear recv buffer
+// TCP has no messages: a request can arrive in several parts, and several requests can arrive together
+static void handle_received(struct mg_connection *c) {
+    while (c->recv.len >= MODBUS_HEADER_SIZE) {
+        const uint8_t *buf = c->recv.buf;
+        size_t len = 6 + ((buf[4] << 8) | buf[5]);  // The length in the header begins with the unit ID
+
+        if (buf[2] || buf[3] || len < MODBUS_HEADER_SIZE + 1 || len > MODBUS_MAX_SIZE) {
+            c->is_closing = 1;  // This is not Modbus
+            return;
+        }
+
+        if (c->recv.len < len) return;
+
+        handle_modbus(c, buf, len);
+        mg_iobuf_del(&c->recv, 0, len);
     }
+}
+
+static void limit_connections(struct mg_connection *c) {
+    int count = 0;
+    for (struct mg_connection *i = c->mgr->conns; i != NULL; i = i->next) count++;
+    if (count > MAX_CONNECTIONS) c->is_closing = 1;
+}
+
+static void modbus_slave_handler(struct mg_connection *c, int ev, void *ev_data) {
+    if (ev == MG_EV_ACCEPT) limit_connections(c);
+    if (ev == MG_EV_READ) handle_received(c);
 }
 
 int main(void) {
@@ -104,7 +143,10 @@ int main(void) {
 
     struct mg_mgr mgr;
     mg_mgr_init(&mgr);
-    mg_listen(&mgr, MODBUS_TCP_ADDRESS, modbus_slave_handler, NULL);
+    if (!mg_listen(&mgr, MODBUS_TCP_ADDRESS, modbus_slave_handler, NULL)) {
+        fprintf(stderr, "Failed to listen on %s\n", MODBUS_TCP_ADDRESS);
+        return 1;
+    }
 
     printf("Modbus Listening on %s\n", MODBUS_TCP_ADDRESS);
     
