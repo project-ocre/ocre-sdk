@@ -18,3 +18,12 @@ target_link_libraries(timerfd_threads.wasm
 
 # The test starts another thread while the library is in fstat(), and has to know when this one waits for the lock
 target_link_options(timerfd_threads.wasm PRIVATE -Wl,--wrap=fstat -Wl,--wrap=pthread_mutex_lock)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
+
+ocre_image(TARGET timerfd_threads.wasm NAME ${OCRE_TESTING}/timerfd_threads:${OCRE_IMAGE_TAG}
+    NEEDS
+        "timer:/dev/timerfd=timerfd"
+    OPTIONS ${OCRE_IMAGE_OPTIONS}
+        --description "Tests the library ocre_timerfd with threads"
+)

@@ -28,3 +28,13 @@ target_link_options(webserver-complex.wasm
 target_link_libraries(webserver-complex.wasm
     ocre_socket
 )
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
+
+ocre_image(TARGET webserver-complex.wasm NAME ${OCRE_SAMPLES}/webserver-complex:${OCRE_IMAGE_TAG}
+    NEEDS
+        "network:/net=network,listen,about=To be a server on port 8000"
+    OPTIONS ${OCRE_IMAGE_OPTIONS}
+        --expose 8000
+        --description "A web server on port 8000 with several pages and a WebSocket and a small API"
+)

@@ -15,3 +15,13 @@ target_link_libraries(ocre_api_publisher.wasm
 
 # This is a test of the library, so it uses it on purpose
 target_compile_definitions(ocre_api_publisher.wasm PRIVATE OCRE_API_NO_WARNING)
+
+include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
+
+# There is no need for the topic, because the program works with only /dev/bus/test.topic, and also with all of /dev/bus
+ocre_image(TARGET ocre_api_publisher.wasm NAME ${OCRE_TESTING}/ocre_api_publisher:${OCRE_IMAGE_TAG}
+    NEEDS
+        "timer:/dev/timerfd=timerfd"
+    OPTIONS ${OCRE_IMAGE_OPTIONS}
+        --description "Tests how ocre_api.h sends messages. Give it the topic /dev/bus/test.topic"
+)
