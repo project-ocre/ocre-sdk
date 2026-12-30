@@ -8,6 +8,11 @@
 #ifndef OCRE_SDK_H
 #define OCRE_SDK_H
 
+/* Define OCRE_API_NO_WARNING to use the library without this warning, until the program is changed */
+#ifndef OCRE_API_NO_WARNING
+#warning "ocre_api.h is deprecated. Use virtual files instead: https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/FromOcreApi.md"
+#endif
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -17,7 +22,7 @@
  * @brief Timers, pins and messages, for programs that were written for the capability ocre:api of older versions
  *
  * This is a library in the container, on top of virtual files in fixed places. README.md has the options that the
- * container needs. New programs should use the virtual files themselves.
+ * container needs. It is deprecated: new programs should use the virtual files themselves.
  */
 
 // Forward declarations for WASM types
