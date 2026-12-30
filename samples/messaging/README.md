@@ -9,7 +9,7 @@ They use these [virtual files](https://github.com/project-ocre/ocre-runtime/blob
 
 | Program | File | Driver | What it is |
 |---------|------|--------|------------|
-| `publisher` | `/dev/tick` | [`timer`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timer.md) | A line each time that it has to send a message |
+| `publisher` | `/dev/tick` | [`timer`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timer.md) | A line each time that it has to send a message. Without a time, the program chooses one second |
 | `publisher` | `/dev/topic` | [`messages`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/messages.md) with `topic` | Each write is one message |
 | `subscriber` | `/dev/bus/.all` | [`messages`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/messages.md#all-the-topics) without `topic` | Each read is one message, with the name of its topic in the first line |
 
