@@ -8,10 +8,10 @@ add_executable(temperature-sensor.wasm main.c)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
 
-# There is no need for /dev/tick. Ocre would add a timer that does not run, and the program would end at once.
 ocre_image(TARGET temperature-sensor.wasm NAME ${OCRE_SAMPLES}/temperature-sensor:${OCRE_IMAGE_TAG}
     NEEDS
         "temperature:/dev/temperature=topic,wo,about=Where to send the temperature"
+        "tick:/dev/tick=timer,about=When to send it. Each second if it has no time"
     OPTIONS ${OCRE_IMAGE_OPTIONS}
-        --description "Sends a temperature to a topic. Give it the timer /dev/tick with the option every"
+        --description "Sends a temperature to a topic"
 )

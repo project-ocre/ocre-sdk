@@ -8,7 +8,7 @@ It uses these [virtual files](https://github.com/project-ocre/ocre-runtime/blob/
 
 | File | Driver | What it is |
 |------|--------|------------|
-| `/dev/tick` | [`timer`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timer.md) | A line each time that there is a new value |
+| `/dev/tick` | [`timer`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/timer.md) | A line each time that there is a new value. Without a time, the program chooses one second |
 | `/dev/temperature` | [`messages`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/messages.md) | Each write is one message |
 
 ## Build

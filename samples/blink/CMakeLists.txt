@@ -8,10 +8,12 @@ add_executable(blink.wasm main.c)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
 
-# There is no need for /dev/led, because then a file in /dev/led/value would not be enough, which is how it works with a
-# LED of the kernel of Linux. There is also none for /dev/tick: Ocre would add a timer that does not run, and the program
-# would end at once.
+# The LED is optional, because a file in /dev/led/value is also enough. This is how it works with a LED of the kernel of
+# Linux.
 ocre_image(TARGET blink.wasm NAME ${OCRE_SAMPLES}/blink:${OCRE_IMAGE_TAG}
+    NEEDS
+        "led:/dev/led=pin,out,optional,about=The LED. A file in /dev/led/value is also enough"
+        "tick:/dev/tick=timer,about=When the LED changes. Each second if it has no time"
     OPTIONS ${OCRE_IMAGE_OPTIONS}
-        --description "Blinks a LED. Give it the pin /dev/led and the timer /dev/tick with the option every"
+        --description "Blinks a LED"
 )

@@ -15,8 +15,30 @@
  */
 
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <unistd.h>
+
+/* Waits for the timer. If the command that runs this gives no time, the timer does not run, and the first read is the
+ * end of the file. Then this program starts it. */
+static bool wait_for_tick(FILE *tick, bool first)
+{
+    char line[32];
+
+    if (fgets(line, sizeof(line), tick))
+    {
+        return true;
+    }
+
+    if (!first || ferror(tick))
+    {
+        return false;
+    }
+
+    clearerr(tick);
+
+    return fputs("every 1s\n", tick) >= 0 && !fflush(tick) && fgets(line, sizeof(line), tick);
+}
 
 int main(void)
 {
@@ -27,17 +49,16 @@ int main(void)
         return 1;
     }
 
-    FILE *tick = fopen("/dev/tick", "r");
+    FILE *tick = fopen("/dev/tick", "r+");
     if (!tick)
     {
         perror("/dev/tick");
         return 1;
     }
 
-    char line[32];
     int count;
 
-    for (count = 1; fgets(line, sizeof(line), tick); count++)
+    for (count = 1; wait_for_tick(tick, count == 1); count++)
     {
         if (dprintf(topic, "Message %d", count) < 0)
         {
@@ -46,10 +67,9 @@ int main(void)
         }
     }
 
-    /* A timer without an option does not run */
-    if (count == 1)
+    if (count == 1 || ferror(tick))
     {
-        fprintf(stderr, "/dev/tick: The timer does not run. Give it the option every, such as timer,every=1s\n");
+        perror("/dev/tick");
         return 1;
     }
 
