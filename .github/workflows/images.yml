@@ -26,7 +26,8 @@ permissions:
 
 concurrency:
   group: ${{ github.repository }}-${{ github.workflow }}@${{ github.ref }}
-  cancel-in-progress: true
+  # A publication is not stopped in the middle
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -80,6 +81,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # One version after the other. Otherwise an older one could move "latest" back.
+    concurrency:
+      group: ${{ github.repository }}-publish-${{ github.ref_type }}
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -93,17 +99,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.tag }}
         run: |
-          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq 'select(.object.type == "tag") | .object.sha')
-          [ -n "$object" ] || { echo "::error::The tag is not signed. Create it with 'git tag -s'"; exit 1; }
-          verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)
-          [ "$verified" = true ] || { echo "::error::GitHub cannot verify the signature of the tag"; exit 1; }
-          git merge-base --is-ancestor HEAD origin/main || { echo "::error::The commit is not in main"; exit 1; }
+          # Prints what is wrong with a tag
+          check() {
+            object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$1" --jq '"\(.object.type) \(.object.sha)"') || exit 1
+            [ "${object% *}" = tag ] || { echo "The tag is not signed. Create it with 'git tag -s'"; return; }
+            signed=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#* }" --jq '"\(.verification.verified) \(.object.sha)"') ||
+              exit 1
+            [ "${signed% *}" = true ] || { echo "GitHub cannot verify the signature of the tag"; return; }
+            [ "${signed#* }" = "$2" ] || { echo "The tag has moved to another commit"; return; }
+            git merge-base --is-ancestor "$2" origin/main || echo "The commit is not in main"
+          }
+          problem=$(check "$GITHUB_REF_NAME" "$(git rev-parse HEAD)")
+          [ -z "$problem" ] || { echo "::error::$problem"; exit 1; }
 
-          # A correction of an older version does not become the newest one
-          newest() { git tag --list "$1" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
+          # A correction of an older version does not become the newest one. A tag that is not valid does not count.
+          newest() {
+            for tag in $(git tag --list "$1" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -rV); do
+              problem=$(check "$tag" "$(git rev-parse "$tag^{commit}")") || exit 1
+              [ -n "$problem" ] || { echo "$tag"; return; }
+            done
+          }
           tags=""
-          [ "$(newest "v${VERSION%.*}.*")" != "$GITHUB_REF_NAME" ] || tags="${VERSION%.*}"
-          [ "$(newest 'v*')" != "$GITHUB_REF_NAME" ] || tags="$tags latest"
+          of_minor=$(newest "v${VERSION%.*}.*")
+          of_all=$(newest 'v*')
+          [ "$of_minor" != "$GITHUB_REF_NAME" ] || tags="${VERSION%.*}"
+          [ "$of_all" != "$GITHUB_REF_NAME" ] || tags="$tags latest"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
       # What was checked, and not another build
@@ -118,13 +138,39 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MORE_TAGS: ${{ steps.release.outputs.tags }}
         run: |
-          push() { echo "$TOKEN" | tools/ocre-image push -u "$GITHUB_ACTOR" --password-stdin "$@"; }
+          push() {
+            for seconds in 5 20 60 0; do
+              echo "$TOKEN" | tools/ocre-image push -u "$GITHUB_ACTOR" --password-stdin "$@" && return
+              sleep $seconds
+            done
+            return 1
+          }
+          entry() { tar xOf "$1" index.json | jq -r ".manifests[0].$2"; }
+          name() { entry "$1" 'annotations["io.containerd.image.name"]'; }
+
+          # A version never changes. If this job failed and runs again, the images are still the same
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "$TOKEN" | skopeo login -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+            for file in images/*.tar; do
+              if ! digest=$(skopeo inspect --retry-times 3 --no-tags --format '{{.Digest}}' "docker://$(name "$file")" 2> error.txt); then
+                # Any other error does not say if it is there
+                grep -qiE "manifest unknown|name unknown" error.txt && continue
+                cat error.txt
+                echo "::error::ghcr.io does not say if $(name "$file") is there. The workflow for main has to publish a new image first"
+                exit 1
+              fi
+              [ "$digest" = "$(entry "$file" digest)" ] ||
+                { echo "::error::$(name "$file") is already there, with other content"; exit 1; }
+            done
+          fi
+
+          # "latest" only changes when all the images of the version are there
           for file in images/*.tar; do
-            # The name is in the file, and this prints it as NAME:TAG@DIGEST
-            name=$(push "$file")
-            echo "$name"
-            name=${name%@*}
-            for tag in $MORE_TAGS; do
+            push "$file"
+          done
+          for tag in $MORE_TAGS; do
+            for file in images/*.tar; do
+              name=$(name "$file")
               push "$file" "${name%:*}:$tag"
             done
           done
