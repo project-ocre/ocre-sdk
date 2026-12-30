@@ -214,7 +214,7 @@ On NuttX and Zephyr, a container can have fewer connections. NuttX only has IPv4
 
 #### UDP
 
-The virtual files have no UDP yet. For it, the runtime engine of Ocre has its own functions, with the library `socket_wasi_ext`. Its two files must be from the same version as the runtime engine, so they are not in this repository:
+The library `ocre_socket` has no UDP yet. A new program can open the [files for UDP](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) of the driver `net`, such as `/net/udp/HOST:PORT`, without any library. For a program that already uses `sendto()` and `recvfrom()`, the runtime engine of Ocre has its own functions, with the library `socket_wasi_ext`. Its two files must be from the same version as the runtime engine, so they are not in this repository:
 
 - The archive of a release has them in `ocre-sdk/lib-socket`.
 - In a clone of the repository, give the absolute path of the runtime engine, which is a submodule of [ocre-runtime](https://github.com/project-ocre/ocre-runtime): `cmake -DWAMR_ROOT=/path/to/ocre-runtime/wasm-micro-runtime ..`. It can also be an environment variable.

@@ -9,7 +9,7 @@
 #
 # This sets OCRE_SOCKET_DIR to the directory, or OCRE_NO_NETWORK to the reason if they are missing.
 #
-# When the driver "net" has UDP, this file can be removed.
+# The driver "net" of Ocre has UDP too. When ocre_socket uses it, this file can be removed.
 
 if(NOT WAMR_ROOT AND DEFINED ENV{WAMR_ROOT})
     set(WAMR_ROOT $ENV{WAMR_ROOT})
