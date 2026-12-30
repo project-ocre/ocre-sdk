@@ -134,8 +134,9 @@ class Docker(CompatibilityTest):
                 self.assertEqual(["one", "two words"], image["Config"]["Cmd"])
 
     def test_push_a_file_of_docker(self):
-        """What 'docker save' writes can be sent with ocre-image"""
-        name = f"{REGISTRY}/test/docker-build:1"
+        """What 'docker save' writes can be sent with ocre-image. Before Docker 29, it has the older types of Docker, which
+        zot refuses."""
+        name = f"{OLD_REGISTRY}/test/docker-build:1"
         with tempfile.TemporaryDirectory() as directory:
             for file in ("args.wasm", "Containerfile", "web"):
                 docker("cp", f"{box.name}:/work/{file}", directory)
