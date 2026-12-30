@@ -27,4 +27,12 @@ LibC / POSIX File API Demo
 mkdir success: /folder
 fopen success: /folder/test.txt
 fread: Hello, World!
+
+fgetc: H
+fgets: Hello, World!
+
+fscanf: 42
+...
 ```
+
+At the end, it shows what is in the directory.

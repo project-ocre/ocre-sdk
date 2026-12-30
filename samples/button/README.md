@@ -33,7 +33,15 @@ Pressed: 1
 Pressed: 2
 ```
 
-Without a board, use the [simulator of NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/simulator.md). There, the button is pressed while the LED `led0` is on. So start this container with `-d` instead of `--rm`, and then [blink](../blink/README.md).
+Without a board, use the [simulator of NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/simulator.md). There, the button is pressed while the LED `led0` is on. So start this container in the background, then [blink](../blink/README.md) for some seconds, and look at the output:
+
+```sh
+ocre run -d -n button -D /dev/button=gpio,name=sw0,edge=rising button
+ocre run --rm -D /dev/led=gpio,name=led0,out -D /dev/tick=timer,every=500 blink
+ocre logs button
+```
+
+Use `edge=rising`. With `edge=both`, the program also counts each time that the button is released.
 
 ## Run it on Linux
 

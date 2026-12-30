@@ -45,11 +45,13 @@ The first line
 A new line
 ```
 
-Ctrl-C stops the program. To see the real log of a computer with systemd, write it to the same file:
+To see the real log of a computer with systemd, add it to the same file, also while the program runs:
 
 ```sh
-sudo journalctl -f -o short-iso > /tmp/log/syslog
+sudo journalctl -f -o short-iso >> /tmp/log/syslog
 ```
+
+Ctrl-C stops the program.
 
 ## Send the lines to an MQTT server
 
@@ -62,7 +64,7 @@ sudo journalctl -f -o short-iso > /tmp/log/syslog
    ```
 
 3. Restart it with `sudo service mosquitto restart`.
-4. In the web page, enter the address `127.0.0.1` and the port `1883`. A name does not work, because Mongoose looks it up with UDP, which the library for sockets does not have.
+4. In the web page, enter the address `127.0.0.1` and the port `1883`. Except for `localhost`, a name does not work, because Mongoose looks it up with UDP, which the library for sockets does not have.
 5. Look at the messages:
 
    ```sh
