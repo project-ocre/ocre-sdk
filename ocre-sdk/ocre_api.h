@@ -289,7 +289,8 @@ extern "C"
     /**
      * @brief Message callback function type
      * @param topic The topic of the received message
-     * @param content_type The content type of the message
+     * @param content_type The content type of the message. If it is too long, only its first OCRE_MAX_CONTENT_TYPE_LEN - 1
+     *                     characters
      * @param payload The message payload
      * @param payload_len The length of the payload
      */
@@ -297,6 +298,9 @@ extern "C"
 
     /**
      * @brief Get event data for a specific resource
+     *
+     * The content type of a message is cut off as for message_callback_func_t.
+     *
      * @param type_offset Offset for resource type
      * @param id_offset Offset for resource ID
      * @param port_offset Offset for port number

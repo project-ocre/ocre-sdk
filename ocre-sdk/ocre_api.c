@@ -736,7 +736,8 @@ static bool take_message_event(event_data_t *event)
 
         const size_t payload_len = data + size - payload;
         char *topic_copy = strdup(data);
-        char *type_copy = strdup(type);
+        /* Another program can send a longer one, but callbacks have a buffer of this size for it */
+        char *type_copy = strndup(type, OCRE_MAX_CONTENT_TYPE_LEN - 1);
         char *payload_copy = calloc(1, payload_len + 1);
 
         if (!topic_copy || !type_copy || !payload_copy)
