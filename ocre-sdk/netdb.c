@@ -100,9 +100,9 @@ static bool parse_ip6(const char *text, struct sockaddr_in6 *address)
     if (scope)
     {
         char *end;
-        const unsigned long number = strtoul(scope + 1, &end, 10);
+        const unsigned long long number = strtoull(scope + 1, &end, 10);
 
-        if (scope[1] < '0' || scope[1] > '9' || *end)
+        if (scope[1] < '0' || scope[1] > '9' || *end || number > UINT32_MAX)
         {
             return false;
         }
@@ -119,8 +119,8 @@ static int find_address(const char *name, int family, int flags, struct result *
     struct in_addr ip4 = {.s_addr = htonl(flags & AI_PASSIVE ? INADDR_ANY : INADDR_LOOPBACK)};
     struct sockaddr_in6 ip6 = {.sin6_addr = IN6ADDR_LOOPBACK_INIT};
 
-    /* These do not need anybody who knows names */
-    const bool is_local = !name || !strcmp(name, "localhost");
+    /* These do not need anybody who knows names. But with AI_NUMERICHOST, "localhost" is a name as all the others. */
+    const bool is_local = !name || (!(flags & AI_NUMERICHOST) && !strcmp(name, "localhost"));
     const bool is_ip4 = is_local ? family != AF_INET6 : inet_aton(name, &ip4);
     const bool is_ip6 = is_local ? family == AF_INET6 : !is_ip4 && parse_ip6(name, &ip6);
 
