@@ -71,6 +71,22 @@ PORTS = {
 # The files besides the program, with the ones of this repository that they come from
 FILES = {"log_mirror_forwarder": {"web/index.html": "samples/log_mirror_forwarder/web/index.html"}}
 
+# Somebody presses a button once. Its contacts bounce then, and again when it is released. A pipe is in the place of the pin
+BUTTON = """\
+rm -rf button && mkdir button && mkfifo button/edge && echo 0 > button/value
+{run} -v $PWD/button:/dev/button {name} > button.txt 2>&1 &
+exec 3> button/edge
+echo 1 > button/value; echo 1 >&3
+for i in $(seq 100); do grep -q Pressed button.txt && break; sleep 0.1; done
+# Longer than the time in which the program ignores everything
+sleep 0.2
+echo 0 > button/value; echo 1 >&3
+sleep 0.2
+exec 3>&-
+wait
+cat button.txt
+"""
+
 box = None
 options = None
 
@@ -181,6 +197,10 @@ class Podman(unittest.TestCase):
     def test_input(self):
         name = self.load("cat")
         self.assertIn("a line of text", box.run(f"echo 'a line of text' | {PODMAN_RUN} -i --pull never {name}"))
+
+    def test_button(self):
+        box.write("button.sh", BUTTON.format(run=f"{PODMAN_RUN} --pull never", name=self.load("button")))
+        self.assertEqual(["Pressed: 1"], re.findall("Pressed.*", box.run("timeout 60 sh button.sh")))
 
     def test_directory(self):
         box.run("mkdir -p shared")
