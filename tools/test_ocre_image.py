@@ -470,6 +470,23 @@ class Build(Test):
         self.assertIn("info': Input/output error", errors.getvalue())
         self.assertEqual({file: file.read_bytes() for file in images.rglob("*") if file.is_file()}, before)
 
+        # If the old ones cannot come back either, they are not deleted, and the user hears where they are
+        def fail_twice(source, target):
+            if source.endswith(".old") and target.endswith("/config"):
+                raise OSError(5, "Input/output error")
+            fail(source, target)
+
+        with unittest.mock.patch.object(ocre_image.os, "replace", fail_twice), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(ocre_image.main(["store", "--platform", "wasip1/arm", str(images), path]), 1)
+        self.assertEqual(errors.getvalue().count("\n"), 1, errors.getvalue())
+        name, backup = (images / pathlib.Path(file).relative_to(images.resolve()) for file in re.search(
+            r"info': Input/output error\. The old '(\S+/config)' is now '(\S+\.old)'\n$", errors.getvalue()).groups())
+        after = {file: file.read_bytes() for file in images.rglob("*") if file.is_file()}
+        self.assertNotEqual(after.pop(name), before[name])
+        after[name] = after.pop(backup)
+        self.assertEqual(after, before)
+
     @unittest.skipUnless(os.name == "posix", "it needs flock()")
     def test_storage_is_locked(self):
         """The files of an image and its name belong together, so nobody else writes them at the same time"""
@@ -601,12 +618,17 @@ class Build(Test):
                 ("an extension that is damaged", program + entry(b"x", b"hello") + program + end),
                 ("an extension that is not valid", program + entry(b"g", b"10 path=a\n") + program + end),
                 ("an extension that is not valid", program + entry(b"x", b"10 size=x\n") + program + end),
+                # Python does not read a number with so many digits
+                ("an extension that is not valid", program + entry(b"x", b"5011 size=%s\n" % (b"9" * 5000)) + program + end),
                 ("an extension that is too large", program + entry(b"L", bytes(16385)) + program + end),
                 ("a path that is too long", program + entry(b"L", b"x" * 1025) + program + end),
                 ("a file without a name", program + entry(b"0", b"", name=b"") + end),
                 ("removes a file without a name", program + entry(b"0", b"", name=b".wh.") + end)):
             with self.subTest(message=message):
                 self.fails(message, "store", str(self.directory / "images"), self.foreign(data))
+        # The same in the file of the image itself
+        data = entry(b"x", b"5011 size=%s\n" % (b"9" * 5000)) + program + end
+        self.fails("is not a tar file with an image", "push", self.write("numbers.tar", data))
         # What is after the end does not matter. The oldest format has no type, and GNU tar can write a size as bytes.
         self.stored(self.foreign(program + end + b"x" * 512))
         self.stored(self.foreign(program + entry(b"\0", b"", name=b"d/") + entry(b"\0", b"", name=b"d/e") + end))
