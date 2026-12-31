@@ -58,13 +58,10 @@ options = None
 
 def setUpModule():
     global box  # pylint: disable=global-statement
+    if not options.keep:
+        unittest.addModuleCleanup(oci_tools.remove)
     box = oci_tools.Tools(options.downloads)
     docker("cp", TOOLS / "ocre-image", f"{box.name}:/usr/local/bin/ocre-image")
-
-
-def tearDownModule():
-    if box and not options.keep:
-        box.remove()
 
 
 class CompatibilityTest(unittest.TestCase):

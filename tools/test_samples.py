@@ -102,15 +102,13 @@ def find_images():
 
 def setUpModule():
     global box  # pylint: disable=global-statement
-    box = oci_tools.Tools(options.downloads, name="ocre-samples-test")
+    name = "ocre-samples-test"
+    if not options.keep:
+        unittest.addModuleCleanup(oci_tools.remove, name)
+    box = oci_tools.Tools(options.downloads, name=name)
     docker("cp", options.images, f"{box.name}:/work/images")
     box.run("mkdir samples")
     docker("cp", ROOT / SAMPLE, f"{box.name}:/work/samples")
-
-
-def tearDownModule():
-    if box and not options.keep:
-        box.remove()
 
 
 def read_blob(image, digest):
