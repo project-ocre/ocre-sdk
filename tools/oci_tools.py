@@ -96,6 +96,11 @@ def docker(*arguments):
     return result.stdout
 
 
+def remove(name=NAME):
+    """The container, also if there is none. To register it before Tools() starts one, because this can fail later."""
+    subprocess.run(["docker", "rm", "-f", "-v", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
 class Tools:
     """The container. The directory /work in it has the program args.wasm, args.aot, which only looks like a compiled
     one, the directory web, a Containerfile, and the P-384 keys key.pem and key.pub, which cosign has as
@@ -132,8 +137,7 @@ class Tools:
                        check=True)
 
     def remove(self):
-        subprocess.run(["docker", "rm", "-f", "-v", self.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=False)
+        remove(self.name)
 
     def install(self, packages):
         # Sometimes, a mirror has a wrong file

@@ -2358,5 +2358,30 @@ grep -q "${5#*@}" "$HOME/signed"
         self.assertEqual(self.tags("one"), ["unsigned"])
 
 
+class Container(unittest.TestCase):
+    """The tests that need Docker"""
+
+    def test_cleanup(self):
+        """The container is removed also if something fails before the tests, but not with --keep"""
+        with unittest.mock.patch.object(sys, "path", [str(TOOLS), *sys.path]):
+            import oci_tools
+            modules = [importlib.import_module(name) for name in ("test_compatibility", "test_samples")]
+        for module in modules:
+            for keep in (False, True):
+                with self.subTest(module=module.__name__, keep=keep), \
+                        unittest.mock.patch.object(module, "options", unittest.mock.Mock(keep=keep)), \
+                        unittest.mock.patch.object(oci_tools.Tools, "install", side_effect=AssertionError("no network")), \
+                        unittest.mock.patch.object(oci_tools, "docker", return_value=""), \
+                        unittest.mock.patch.object(oci_tools.subprocess, "run") as run:
+                    with self.assertRaisesRegex(AssertionError, "no network"):
+                        module.setUpModule()
+                    before = run.call_count
+                    unittest.doModuleCleanups()
+                    commands = [call.args[0] for call in run.call_args_list[before:]]
+                    names = [command[-1] for command in commands if command[:2] == ["docker", "rm"]]
+                    name = {"test_compatibility": oci_tools.NAME, "test_samples": "ocre-samples-test"}[module.__name__]
+                    self.assertEqual(names, [] if keep else [name])
+
+
 if __name__ == "__main__":
     unittest.main()
