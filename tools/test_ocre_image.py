@@ -1849,6 +1849,38 @@ class CMakeFunction(Test):
                 self.assertEqual(output.stat().st_mtime_ns != changed, bool(change))
                 self.assertEqual(output.read_bytes() != before, bool(change))
 
+    def test_wasi_sdk(self):
+        """The one of the environment. Nothing is downloaded: all of them are only a file."""
+        repository, source, shell = (self.directory / name for name in ("repository", "source", "shell"))
+        other = repository / ".wasi-sdk"
+        for directory in (source / "sdk", *(other / f"wasi-sdk-29.0-{host}" for host in (
+                "x86_64-linux", "arm64-linux", "x86_64-macos", "arm64-macos"))):
+            (directory / "share/cmake").mkdir(parents=True)
+            (directory / "share/cmake/wasi-sdk.cmake").touch()
+        shell.mkdir()
+        shutil.copy(TOOLS.parent / "wasi_sdk.cmake", repository)
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20.0)\nproject(test NONE)\ninclude(../repository/wasi_sdk.cmake)\n")
+
+        def find(value, *command, cwd=source):
+            """PWD is the directory of the shell that has started a program, and this has started CMake in another one"""
+            result = subprocess.run(["cmake", *map(str, command)], cwd=cwd, env={
+                **self.environment, "WASI_SDK_PATH": value, "PWD": str(shell)}, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            return pathlib.Path(re.search("Using the WASI SDK in (.*)", result.stdout)[1]).resolve()
+
+        self.assertEqual(find("sdk", "."), (source / "sdk").resolve())
+        # An empty one is the same as none
+        self.assertIn(find("", "."), [pathlib.Path("/opt/wasi-sdk").resolve(), *other.resolve().iterdir()])
+        # The build configures again, in its own directory
+        (source / "sdk").rename(shell / "sdk")
+        build = self.directory / "build"
+        self.assertEqual(find("sdk", "-S", source, "-B", build, cwd=shell), (shell / "sdk").resolve())
+        (source / "CMakeLists.txt").touch()
+        os.utime(source / "CMakeLists.txt", (time.time() + 100,) * 2)
+        self.assertEqual(find("sdk", "--build", build, cwd=shell), (shell / "sdk").resolve())
+
     def test_files_with_make(self):
         self.check_files("Unix Makefiles")
 
