@@ -1,3 +1,10 @@
+/*
+ * @copyright Copyright (c) contributors to Project Ocre,
+ * which has been established as Project Ocre a Series of LF Projects, LLC
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 // ipv4_tcp_echo_server_send_recv.c
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,18 +74,6 @@ int main(void)
     struct sockaddr_in server_addr, client_addr;
     socklen_t client_len = sizeof(client_addr);
 
-    // Display startup banner
-    printf("\n**********************************************\n");
-    printf("Echo server starting...\n");
-    printf("Echo server listening on port %d\n", PORT);
-    printf("**********************************************\n");
-    printf("To connect:\n");
-    printf("1. Find the address of this device\n");
-    printf("2. Telnet to the device: telnet ADDRESS 8000\n");
-    printf("3. Type messages to test the echo server!\n");
-    printf("**********************************************\n");
-    fflush(stdout);
-
     // Create socket
     server_fd = socket(AF_INET, SOCK_STREAM, 0); // IPv4 + TCP
     if (server_fd < 0) {
@@ -105,6 +100,17 @@ int main(void)
         close(server_fd);
         return 1;
     }
+
+    // Only now, clients can connect
+    printf("\n**********************************************\n");
+    printf("Echo server listening on port %d\n", PORT);
+    printf("**********************************************\n");
+    printf("To connect:\n");
+    printf("1. Find the address of this device\n");
+    printf("2. Telnet to the device: telnet ADDRESS 8000\n");
+    printf("3. Type messages to test the echo server!\n");
+    printf("**********************************************\n");
+    fflush(stdout);
 
     // Main server loop
     while (1) {
