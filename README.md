@@ -82,7 +82,7 @@ CMake looks for the compiler, the [WASI SDK](https://github.com/WebAssembly/wasi
 
 ### Images without a build
 
-Each change of the main branch is also in a registry, with the tag `edge`. So this needs nothing from this repository:
+The images are also in a registry. The tag `edge` has the newest ones of the main branch, with [signatures](docs/ocre-image.md#signatures). So this needs nothing from this repository:
 
 ```sh
 ocre run --rm ghcr.io/project-ocre/samples/hello-world:edge

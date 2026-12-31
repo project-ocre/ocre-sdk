@@ -2174,5 +2174,189 @@ class CMake(Test):
         self.assertIn("The protocols are", self.cmake("ocre_image(TARGET hello.wasm NAME hello NEEDS a:/a=gpio)"))
 
 
+@unittest.skipUnless(shutil.which("openssl"), "it needs openssl")
+class PublishImages(Test):
+    """The program that signs the images of this repository, with a registry in memory"""
+
+    COMMIT = "c" * 40
+    # Each program writes its command to the file "log", and says what the files of the test have
+    PROGRAMS = {
+        "gh": """#!/bin/sh
+echo "gh $*" >> "$HOME/log"
+case "$1 $2" in
+    "run list") cat "$HOME/runs" ;;
+    "run download") while [ "$1" != --dir ]; do shift; done; cp "$HOME"/images/* "$2" ;;
+    "attestation verify") ! grep -q "$(basename "$3")" "$HOME/foreign" ;;
+esac
+""",
+        "skopeo": """#!/bin/sh
+echo "skopeo $*" >> "$HOME/log"
+case "$*" in
+    list-tags*) cat "$HOME/tags" ;;
+    *--config*) cat "$HOME/config" ;;
+    *) cat "$HOME/digest" ;;
+esac
+""",
+        # An image has a signature if the registry has one that names it
+        "cosign": """#!/bin/sh
+echo "cosign $*" >> "$HOME/log"
+grep -q "${5#*@}" "$HOME/signed"
+"""}
+
+    def setUp(self):
+        super().setUp()
+        self.registry = Registry(referrers=True)
+        self.addCleanup(self.registry.close)
+        self.make_images("edge")
+        self.keys = {name: make_key(self.directory, f"ocre-images-{name}", curve, f"secret-{name}")
+                     for name, curve in (("p384", P384), ("p521", P521))}
+        programs = self.directory / "bin"
+        programs.mkdir()
+        for name, text in self.PROGRAMS.items():
+            (programs / name).write_text(text)
+            (programs / name).chmod(0o755)
+        self.environment["PATH"] = f"{programs}:{self.environment['PATH']}"
+        self.write("runs", json.dumps([{"databaseId": 7, "headSha": self.COMMIT}]).encode())
+        self.write("tags", b'{"Tags": ["edge", "unsigned"]}')
+        self.write("config", b'{"config": {}}')
+        for name in ("log", "foreign", "signed", "digest"):
+            self.write(name, b"")
+        spec = importlib.util.spec_from_file_location("publish_images", TOOLS / "publish_images.py")
+        self.program = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.program)
+        self.program.IMAGES = f"{self.registry.host}/a/"
+        self.answer = "y"
+
+    def make_images(self, tag):
+        images = self.directory / "images"
+        images.mkdir(exist_ok=True)
+        self.digests = {}
+        for name in ("one", "two"):
+            path = images / f"{name}.tar"
+            self.build("-t", f"{self.registry.host}/a/{name}:{tag}", "-o", str(path), self.wasm, name)
+            self.digests[name] = Image(path.read_bytes()).top["digest"]
+
+    def publish(self, *arguments, passwords=("secret-p384", "secret-p521")):
+        """Returns the output, and why it has stopped"""
+        passwords = list(passwords)
+        pushed = self.program.push
+
+        def push(image, tag):
+            pushed(image, tag)
+            # What cosign finds from now on
+            with open(self.directory / "signed", "a", encoding="utf-8") as file:
+                file.write(image.digest + "\n")
+        output = io.StringIO()
+        error = None
+        with unittest.mock.patch.object(self.program, "push", push), \
+                unittest.mock.patch.object(self.program.getpass, "getpass", lambda prompt: passwords.pop(0)), \
+                unittest.mock.patch("builtins.input", lambda prompt: self.answer), \
+                unittest.mock.patch.dict(os.environ, self.environment, clear=True), \
+                unittest.mock.patch.object(sys, "argv", ["publish_images.py", "--keys", str(self.directory), *arguments]), \
+                contextlib.redirect_stdout(output):
+            try:
+                self.program.main()
+            except SystemExit as stop:
+                error = str(stop)
+        self.assertEqual(passwords, [], error)
+        self.assertNotIn("secret-", output.getvalue() + (self.directory / "log").read_text())
+        return output.getvalue(), error
+
+    def tags(self, name):
+        """In the registry, with the order of the uploads"""
+        tags = [path.rpartition("/")[2] for method, path, *_ in self.registry.requests
+                if method == "PUT" and path.startswith(f"/v2/a/{name}/manifests/")]
+        return [tag for tag in tags if not tag.startswith("sha256:")]
+
+    def signatures(self, name):
+        found = [json.loads(data) for path, data in self.registry.manifests.items() if path.startswith("sha256:")]
+        return [item for item in found if item.get("subject", {}).get("digest") == self.digests[name]]
+
+    def test_edge(self):
+        self.write("config", json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": "d" * 40}}}).encode())
+        # The first one is a mistake
+        output, error = self.publish(passwords=("secret-wrong", "secret-p384", "secret-p521"))
+        self.assertIsNone(error, output)
+        self.assertIn("This is not the password", output)
+        self.assertIn(f"/compare/{'d' * 40}...{self.COMMIT}", output)
+        self.assertIn("Published 2 images", output)
+        for name, digest in self.digests.items():
+            # The users only get it after the signatures
+            self.assertEqual(self.tags(name), ["unsigned", "edge"])
+            self.assertEqual(len(self.signatures(name)), 2)
+            tagged = self.registry.manifests[f"a/{name}:edge"]
+            self.assertEqual("sha256:" + hashlib.sha256(tagged).hexdigest(), digest)
+        log = (self.directory / "log").read_text()
+        self.assertIn("--workflow images.yml --branch main --event push --status success", log)
+        for option in ("--source-ref refs/heads/main", f"--source-digest {self.COMMIT}", "--deny-self-hosted-runners",
+                       "--signer-workflow project-ocre/ocre-sdk/.github/workflows/images.yml", "--repo project-ocre/ocre-sdk"):
+            self.assertEqual(log.count(option + " ") + log.count(option + "\n"), log.count("attestation verify") +
+                             (2 if option.startswith("--repo") else 0), option)
+
+    def test_again(self):
+        """It has stopped after the signatures. It needs no key, and makes no other ones."""
+        self.write("signed", "\n".join(self.digests.values()).encode())
+        output, error = self.publish(passwords=())
+        self.assertIsNone(error, output)
+        self.assertEqual([self.tags("one"), self.signatures("one")], [["edge"], []])
+
+    def test_release(self):
+        self.make_images("1.2.3")
+        for tags, expected in (
+                ([], ["1.2.3", "1.2", "latest"]), (["1.2.2", "1.1.9", "0.10.0"], ["1.2.3", "1.2", "latest"]),
+                (["1.2.10"], ["1.2.3"]), (["1.10.0", "1.2.2"], ["1.2.3", "1.2"]), (["2.0.0-unsigned", "2.0"], ["1.2.3", "1.2",
+                                                                                                         "latest"])):
+            with self.subTest(tags=tags):
+                self.registry.requests.clear()
+                self.write("signed", b"")
+                self.write("tags", json.dumps({"Tags": tags}).encode())
+                output, error = self.publish("1.2.3")
+                self.assertIsNone(error, output)
+                self.assertEqual(self.tags("one"), ["1.2.3-unsigned", *expected])
+        log = (self.directory / "log").read_text()
+        self.assertIn("--branch v1.2.3 ", log)
+        self.assertIn("--source-ref refs/tags/v1.2.3 ", log)
+
+    def test_version_never_changes(self):
+        self.make_images("1.2.3")
+        self.write("tags", b'{"Tags": ["1.2.3"]}')
+        self.write("digest", b"sha256:other\n")
+        self.assertIn(":1.2.3 is already there, with other content", self.publish("1.2.3", passwords=())[1])
+        self.assertEqual(self.registry.requests, [])
+
+    def test_refused(self):
+        """Nothing is signed or published"""
+        images = self.directory / "images"
+
+        def write(name, data):
+            return lambda: self.write(name, data)
+
+        def rename():
+            self.build("-t", "ghcr.io/other/one:edge", "-o", str(images / "one.tar"), self.wasm)
+        for message, change in (
+                ("one is not from refs/heads/main of project-ocre/ocre-sdk. Do not sign it", write("foreign", b"one.tar")),
+                ("The workflow has not published the images of main", write("runs", b"[]")),
+                ("one.tar has a wrong name: ghcr.io/other/one:edge", rename),
+                ("There is no file", (self.directory / "ocre-images-p521.pem").unlink)):
+            with self.subTest(message=message):
+                old = {path: path.read_bytes() for path in self.directory.rglob("*") if path.is_file()}
+                change()
+                self.assertIn(message, self.publish(passwords=())[1])
+                for path, data in old.items():
+                    path.write_bytes(data)
+        self.answer = ""
+        self.assertEqual(self.publish(passwords=())[1], "Nothing has changed")
+        self.answer = "y"
+        shutil.copy(self.directory / "ocre-images-p521.pem", self.directory / "ocre-images-p384.pem")
+        self.assertIn("is not the public key of", self.publish(passwords=("secret-p384",))[1])
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual(self.publish("1.2", passwords=())[1], "2")
+
+    def test_signature_does_not_arrive(self):
+        self.program.is_signed = lambda *_: False
+        self.assertIn("Its tags have not changed", self.publish()[1])
+        self.assertEqual(self.tags("one"), ["unsigned"])
+
+
 if __name__ == "__main__":
     unittest.main()

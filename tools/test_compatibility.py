@@ -354,6 +354,21 @@ class Signatures(CompatibilityTest):
         for key in self.KEYS:
             self.assertIn(digest, self.verify(f"{OLD_REGISTRY}/test/by-skopeo:1", key))
 
+    def test_like_our_images(self):
+        """What .github/workflows/images.yml and tools/publish_images.py do: the image is in the registry before its
+        signatures, and the tag for the users comes last"""
+        name = f"{OLD_REGISTRY}/test/ours"
+        box.run(f"ocre-image build -t {name}:edge -o ours.tar args.wasm && ocre-image push ours.tar {name}:unsigned")
+        self.refuses(self.NONE, f"{name}:unsigned", self.KEYS[0])
+        for number, key in enumerate(("key.pem", "key-521.pem")):
+            box.run(f"openssl pkey -in {key} -aes256 -passout pass:secret{number} -out ours-{number}.key")
+            box.run(f"OCRE_IMAGE_KEY_PASSWORD=secret{number} ocre-image sign --sign-key ours-{number}.key ours.tar")
+        digest = box.run(f"ocre-image push ours.tar {name}:unsigned").strip().partition("@")[2]
+        self.assertIn(digest, box.run(f"ocre-image push ours.tar {name}:edge"))
+        for key in self.KEYS:
+            for tag in ("unsigned", "edge"):
+                self.assertIn(digest, self.verify(f"{name}:{tag}", key))
+
 
 class Registries(CompatibilityTest):
     def test_registry_of_docker(self):
