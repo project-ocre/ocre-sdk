@@ -25,6 +25,7 @@ function(ocre_sample directory)
             "-DCMAKE_VERBOSE_MAKEFILE:BOOL=${CMAKE_VERBOSE_MAKEFILE}"
             "-DWASI_SDK_PATH:STRING=${WASI_SDK_PATH}"
             "-DOCRE_IMAGE_TAG:STRING=${OCRE_IMAGE_TAG}"
+            "-DOCRE_IMAGE_REVISION:STRING=${OCRE_IMAGE_REVISION}"
         BUILD_ALWAYS TRUE
         INSTALL_COMMAND ${CMAKE_COMMAND} -E copy ${name}.wasm ${CMAKE_CURRENT_BINARY_DIR}/dist
         COMMAND ${CMAKE_COMMAND} -E copy ${name}.tar ${CMAKE_CURRENT_BINARY_DIR}/images

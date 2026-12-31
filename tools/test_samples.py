@@ -26,6 +26,7 @@ from oci_tools import PODMAN_RUN, docker
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SAMPLE = "samples/hello-world"
 BANNER = "powered by Ocre"
+SOURCE = "https://github.com/project-ocre/ocre-sdk"
 
 # What each image needs, without the texts for the user. The ones that are not here need nothing
 NEEDS = {
@@ -96,16 +97,22 @@ def tearDownModule():
         box.remove()
 
 
+def read_blob(image, digest):
+    return image.extractfile("blobs/" + digest.replace(":", "/")).read()
+
+
+def read_manifest(name):
+    with tarfile.open(options.images / f"{name}.tar") as image:
+        index = json.load(image.extractfile("index.json"))
+        return json.loads(read_blob(image, index["manifests"][0]["digest"]))
+
+
 def read_files(name):
     """The files in all the layers of an image, with their content"""
     files = {}
     with tarfile.open(options.images / f"{name}.tar") as image:
-        def blob(digest):
-            return image.extractfile("blobs/" + digest.replace(":", "/")).read()
-
-        index = json.load(image.extractfile("index.json"))
-        for layer in json.loads(blob(index["manifests"][0]["digest"]))["layers"]:
-            with tarfile.open(fileobj=io.BytesIO(blob(layer["digest"]))) as content:
+        for layer in read_manifest(name)["layers"]:
+            with tarfile.open(fileobj=io.BytesIO(read_blob(image, layer["digest"]))) as content:
                 files.update({entry.name.lstrip("./"): content.extractfile(entry).read()
                               for entry in content if entry.isfile()})
     return files
@@ -125,11 +132,28 @@ class Images(unittest.TestCase):
                 labels = config["config"]["Labels"]
                 self.assertEqual(options.tag, labels["org.opencontainers.image.version"])
                 self.assertEqual("Apache-2.0", labels["org.opencontainers.image.licenses"])
-                self.assertTrue(labels["org.opencontainers.image.source"])
-                self.assertTrue(labels["org.opencontainers.image.description"])
+                self.assertEqual(SOURCE, labels["org.opencontainers.image.source"])
+                self.assertEqual(name, labels["org.opencontainers.image.title"])
+                self.assertEqual(options.revision, labels.get("org.opencontainers.image.revision"))
+                self.assertRegex(labels["org.opencontainers.image.documentation"],
+                                 f"^{SOURCE}/blob/{options.revision or 'main'}/(samples|testing)/([^/]+/)?README.md$")
+                page = labels["org.opencontainers.image.documentation"].split("/", 7)[-1]
+                self.assertIn(name, (ROOT / page).read_text())
                 needs = [value.split(",about=")[0] for label, value in labels.items()
                          if label.startswith("org.project-ocre.need.")]
                 self.assertEqual(NEEDS.get(name, []), sorted(needs))
+                description = labels["org.opencontainers.image.description"]
+                self.assertIn(". Needs: ", description)
+                for need in needs:
+                    what, _, words = need.partition("=")
+                    # The path of a file, or the name of a capability
+                    self.assertIn(what if what.startswith("/") else words, description.partition(". Needs: ")[2])
+                # The limit of GitHub
+                self.assertLessEqual(len(description), 512)
+                # The same is in the annotations of the manifest, where some registries look for it
+                annotations = read_manifest(name)["annotations"]
+                self.assertEqual({label: value for label, value in labels.items()
+                                  if label.startswith("org.opencontainers.image.")}, annotations)
                 self.assertEqual(VOLUMES.get(name, []), sorted(config["config"].get("Volumes", {})))
                 self.assertEqual(PORTS.get(name, []), sorted(config["config"].get("ExposedPorts", {})))
                 files = read_files(name)
@@ -189,6 +213,7 @@ if __name__ == "__main__":
     parser.add_argument("tests", nargs="*", help="such as Podman or Podman.test_directory. By default all")
     parser.add_argument("--images", type=pathlib.Path, default=ROOT / "build/images", help="where the images are")
     parser.add_argument("--tag", default="latest", help="the one of OCRE_IMAGE_TAG")
+    parser.add_argument("--revision", help="the one of OCRE_IMAGE_REVISION, if there was one")
     parser.add_argument("--downloads", default=ROOT / "build/oci-tools", help="where the tools are kept")
     parser.add_argument("--keep", action="store_true", help="do not remove the container")
     options = parser.parse_args()

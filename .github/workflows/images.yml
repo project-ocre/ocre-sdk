@@ -51,7 +51,7 @@ jobs:
       # As in README.md, on a computer that has no WASI SDK
       - name: Build
         run: |
-          cmake -B build -DOCRE_IMAGE_TAG=${{ steps.tag.outputs.tag }}
+          cmake -B build -DOCRE_IMAGE_TAG=${{ steps.tag.outputs.tag }} "-DOCRE_IMAGE_REVISION=$(git rev-parse HEAD)"
           cmake --build build --parallel 4
 
       # The older one refuses images that are not for Linux or Windows
@@ -63,7 +63,8 @@ jobs:
           sudo systemctl restart docker
 
       - name: Check
-        run: python3 -B tools/test_samples.py --tag ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 -B tools/test_samples.py --tag ${{ steps.tag.outputs.tag }} --revision "$(git rev-parse HEAD)"
 
       - name: Keep the images
         uses: actions/upload-artifact@v4
