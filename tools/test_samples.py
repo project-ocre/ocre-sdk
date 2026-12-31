@@ -144,14 +144,17 @@ class Images(unittest.TestCase):
                 self.assertEqual(["wasip1", "wasm"], [config["os"], config["architecture"]])
                 self.assertEqual([f"/{name}.wasm"], config["config"]["Entrypoint"])
                 labels = config["config"]["Labels"]
+                page = labels["org.opencontainers.image.documentation"].split("/", 7)[-1]
                 self.assertEqual(options.tag, labels["org.opencontainers.image.version"])
-                self.assertEqual("Apache-2.0", labels["org.opencontainers.image.licenses"])
+                # The one of the library Mongoose, if the program has it
+                has_mongoose = (ROOT / page).with_name("mongoose.c").exists()
+                license_name = "GPL-2.0-only" if has_mongoose else "Apache-2.0"
+                self.assertEqual(license_name, labels["org.opencontainers.image.licenses"])
                 self.assertEqual(SOURCE, labels["org.opencontainers.image.source"])
                 self.assertEqual(name, labels["org.opencontainers.image.title"])
                 self.assertEqual(options.revision, labels.get("org.opencontainers.image.revision"))
                 self.assertRegex(labels["org.opencontainers.image.documentation"],
                                  f"^{SOURCE}/blob/{options.revision or 'main'}/(samples|testing)/([^/]+/)?README.md$")
-                page = labels["org.opencontainers.image.documentation"].split("/", 7)[-1]
                 self.assertIn(name, (ROOT / page).read_text())
                 needs = [value.split(",about=")[0] for label, value in labels.items()
                          if label.startswith("org.project-ocre.need.")]
@@ -172,8 +175,10 @@ class Images(unittest.TestCase):
                 self.assertEqual(PORTS.get(name, []), sorted(config["config"].get("ExposedPorts", {})))
                 files = read_files(name)
                 self.assertEqual(b"\0asm", files.pop(f"{name}.wasm")[:4])
-                self.assertEqual({path: (ROOT / source).read_bytes() for path, source in FILES.get(name, {}).items()},
-                                 files)
+                expected = dict(FILES.get(name, {}))
+                if has_mongoose:
+                    expected["LICENSE"] = "LICENSES/GPL-2.0-only.txt"
+                self.assertEqual({path: (ROOT / source).read_bytes() for path, source in expected.items()}, files)
 
 
 class Podman(unittest.TestCase):

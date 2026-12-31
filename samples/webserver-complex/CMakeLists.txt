@@ -29,6 +29,9 @@ target_link_libraries(webserver-complex.wasm
     ocre_socket
 )
 
+# The one of Mongoose
+set(OCRE_IMAGE_LICENSE GPL-2.0-only)
+
 include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
 
 ocre_image(TARGET webserver-complex.wasm NAME ${OCRE_SAMPLES}/webserver-complex:${OCRE_IMAGE_TAG}

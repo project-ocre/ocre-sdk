@@ -1,6 +1,6 @@
 # modbus-client
 
-A device for the protocol Modbus TCP, on port 1502, with 64 simulated holding registers. A Modbus client can read them (function 3), and change one of them (function 6). In spite of its name, this sample is the server.
+A device for the protocol Modbus TCP, on port 1502, with 64 simulated holding registers. A Modbus client can read them (function 3), and change one of them (function 6). In spite of its name, this sample is the server. It uses the library [Mongoose](https://github.com/cesanta/mongoose).
 
 It uses the library for [sockets](../../README.md#sockets), which needs this [virtual file](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md):
 
@@ -42,3 +42,9 @@ mbpoll -m tcp -p 1502 -a 1 -r 1 -t 4 -1 localhost
 ```
 
 On a board, replace `localhost` with its address. `net iface` shows it on Zephyr, and `ifconfig` on NuttX. Ctrl-C stops the server.
+
+## License
+
+This program has the license [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt), and not Apache-2.0 as the rest of this repository, because Mongoose has it. The image has the text in the file `/LICENSE`.
+
+You can use and change the program. But if you give it to somebody else, also in a product, you have to give them its source code with the same license. Mongoose can also be [bought](https://www.mongoose.ws/licensing/) with another license. For your own server without Mongoose, start with [echo-server](../echo-server/README.md).

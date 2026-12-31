@@ -26,6 +26,9 @@ target_link_libraries(modbus-client.wasm
     ocre_socket
 )
 
+# The one of Mongoose
+set(OCRE_IMAGE_LICENSE GPL-2.0-only)
+
 include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
 
 ocre_image(TARGET modbus-client.wasm NAME ${OCRE_SAMPLES}/modbus-client:${OCRE_IMAGE_TAG}
