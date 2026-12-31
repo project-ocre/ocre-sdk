@@ -1,3 +1,10 @@
+/*
+ * @copyright Copyright © contributors to Project Ocre,
+ * which has been established as Project Ocre a Series of LF Projects, LLC
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+
 // main.c – A log file in a web page, with new lines over a WebSocket, and forwarded to an MQTT server
 // Mongoose 7.x
 #include "mongoose.h"
