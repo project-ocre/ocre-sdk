@@ -120,7 +120,8 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 | `--volume PATH` | A directory where the program writes |
 | `--file PATH=FILE` | Another file in the image, or all the files of a directory. The program can only read them, except in a `--volume` |
 | `--expose PORT` | A port where it is a server. This is only information |
-| `--version`, `--license`, `--source`, `--description` | Information for people and registries |
+| `--title`, `--description`, `--version`, `--revision`, `--license`, `--source`, `--documentation` | Information for people and registries |
+| `--describe-needs` | Adds the needs to the description, in plain words, for the web pages of registries |
 | `--label NAME=VALUE` | Any other information |
 | `--platform PLATFORM[=FILE]` | Several [platforms](#platforms) |
 | `--compression gzip` | A smaller file. But a board needs 41 KB more memory to load it, so the default is `none` |

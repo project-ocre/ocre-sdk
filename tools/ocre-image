@@ -254,6 +254,54 @@ def parse_need(name, text):
     return Need(kind, subject, protocol, words, optional, about, known)
 
 
+# What each protocol is, for people who read the description of an image
+THINGS = {
+    "null": "an empty file",
+    "random": "random numbers",
+    "timer": "a timer",
+    "timerfd": "timers",
+    "connection": "a connection",
+    "server": "a server",
+    "packets": "packets",
+    "packet-server": "a server for packets",
+    "network": "a network",
+    "topic": "a topic for messages",
+    "topics": "topics for messages",
+    "pin": "a pin",
+    "registers": "registers of the hardware",
+    "file": "a file",
+    "directory": "a directory",
+    "device": "a device",
+}
+
+
+def explain_need(need):
+    if need.kind == "mount":
+        text = f"{THINGS.get(need.protocol, need.protocol)} in {need.subject}"
+    elif need.kind == "memory":
+        size, unit = int(need.subject), "bytes"
+        for larger in ("KB", "MB", "GB"):
+            if size % 1024:
+                break
+            size, unit = size // 1024, larger
+        text = f"{size} {unit} of memory"
+    elif need.kind == "ocre":
+        text = f"Ocre {need.subject} or newer"
+    elif need.kind == "env":
+        text = f"the environment variable {need.subject}"
+    else:
+        text = f"the capability {need.subject}"
+    return text + (f" ({need.about})" if need.about else "")
+
+
+def explain_needs(needs):
+    """One or two sentences"""
+    needed = [explain_need(need) for need in needs if not need.optional]
+    optional = [explain_need(need) for need in needs if need.optional]
+    text = f"Needs: {'; '.join(needed) or 'nothing'}."
+    return text + (f" Can also use: {'; '.join(optional)}." if optional else "")
+
+
 # Names. The parser of Ocre is in src/ocre/oci/reference.c, and both are tested with the cases in references.txt.
 
 Reference = namedtuple("Reference", "host path tag digest")
@@ -679,7 +727,7 @@ def put(where, option, name, value):
 
 
 def parse_needs(options):
-    """The labels, and the names of the experimental protocols"""
+    """The labels, the names of the experimental protocols, and the needs in plain words"""
     texts = []
     for text in options.need:
         name, colon, need = text.partition(":")
@@ -692,6 +740,7 @@ def parse_needs(options):
         texts.append(("memory", "memory=" + options.memory))
 
     labels = {}
+    needs = []
     experimental = set()
     for name, text in texts:
         need = parse_need(name, text)
@@ -706,7 +755,8 @@ def parse_needs(options):
         if NEED + name in labels:
             raise ImageError(f"There are two needs with the name '{name}'")
         labels[NEED + name] = text
-    return labels, sorted(experimental)
+        needs += [need] if need else []
+    return labels, sorted(experimental), explain_needs(needs)
 
 
 def clean_volume(text):
@@ -742,10 +792,14 @@ def check_settings(settings):
 
 def parse_settings(options):
     """What is in the config for all the platforms"""
-    labels, experimental = parse_needs(options)
+    labels, experimental, needs = parse_needs(options)
+    description = options.description
+    if options.describe_needs:
+        description = f"{description.rstrip('. ')}. {needs}" if description else needs
     annotations = {}
     for name, value in (("version", options.version), ("licenses", options.license), ("source", options.source),
-                        ("description", options.description)):
+                        ("revision", options.revision), ("documentation", options.documentation),
+                        ("title", options.title), ("description", description)):
         if value is not None:
             annotations["org.opencontainers.image." + name] = check_text("--" + name, value, control=True)
     labels.update(annotations)
@@ -1007,7 +1061,8 @@ def build(options):
     if options.artifact and (settings.keys() - {"Labels"} or settings.get("Labels", {}) != annotations or
                              options.compression or options.file):
         raise ImageError("The format of --artifact has no place for arguments, needs and other settings. Only "
-                         "--version, --license, --source and --description are possible")
+                         "--title, --description, --version, --revision, --license, --source and --documentation are "
+                         "possible")
 
     files = read_files(options, name)
     layout = Layout()
@@ -1360,9 +1415,10 @@ def read_options(options):
             name = key.replace("-", "_")
             old = getattr(options, name, None)
             is_list = name in options.lists or name == "arguments"
-            if key != name.replace("_", "-") or not is_list and name not in options.singles and name != "program":
+            if key != name.replace("_", "-") or \
+                    not is_list and name not in options.singles + options.flags and name != "program":
                 raise ImageError(f"'{options.settings}': there is no setting '{key}'")
-            kind = bool if name == "artifact" else list if is_list else str
+            kind = bool if name in options.flags else list if is_list else str
             if not isinstance(value, kind) or is_list and not all(isinstance(item, str) for item in value):
                 expected = {bool: "true or false", list: "a list of strings", str: "a string"}[kind]
                 raise ImageError(f"'{options.settings}': '{key}' has to be {expected}")
@@ -1806,14 +1862,19 @@ def create_parser():
         "them, except in a --volume", many=True)
     add(["--expose"], "PORT", "port of a server in the container, only as information", many=True)
     add(["--label"], "NAME=VALUE", "any other information", many=True)
+    add(["--title"], "TEXT", "name of the program, for people")
+    add(["--description"], "TEXT", "what the program does")
     add(["--version"], "TEXT", "version of the program")
+    add(["--revision"], "TEXT", "commit of the source code")
     add(["--license"], "TEXT", "license of the program, such as Apache-2.0")
     add(["--source"], "URL", "where the source code is")
-    add(["--description"], "TEXT", "what the program does")
+    add(["--documentation"], "URL", "where the documentation is")
     add(["--compression"], "none|gzip", "none by default. A board needs 41 KB more memory to load an image with gzip",
         choices=("none", "gzip"))
     add(["--sign-key"], "FILE", SIGN_KEY_HELP, many=True)
     add(["--sign-with"], "openssl|cosign", SIGN_WITH_HELP, choices=("openssl", "cosign"))
+    command.add_argument("--describe-needs", action="store_true", help="add what the container needs to the description, "
+                         "in plain words. Many web pages of registries only show this text")
     command.add_argument("--artifact", action="store_true", help="make a Wasm OCI Artifact instead. It has no settings")
     command.add_argument("--from", dest="settings", metavar="FILE.toml", help="read the options from a file")
     command.add_argument("--depfile", metavar="FILE", help="write the names of all the files that the image is made "
@@ -1823,7 +1884,7 @@ def create_parser():
     # The file describes the image, and not where it goes
     singles.remove("output")
     singles.remove("output_storage")
-    command.set_defaults(singles=singles + ["artifact"], lists=lists)
+    command.set_defaults(singles=singles, lists=lists, flags=["artifact", "describe_needs"])
 
     command = commands.add_parser(
         "sign", allow_abbrev=False, help="sign the images in a file",

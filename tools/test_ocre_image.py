@@ -243,6 +243,46 @@ class Build(Test):
                 "org.project-ocre.need.ocre-shared-heap": "capability=ocre:shared_heap",
                 "org.project-ocre.need.memory": "memory=2M"}})
 
+    def test_information(self):
+        """For people, as annotations of the manifest and labels of the config"""
+        values = {"title": "Hello", "revision": "0123abc", "documentation": "https://example.com/hello.md"}
+        options = [word for name, value in values.items() for word in (f"--{name}", value)]
+        self.assertEqual(options[::2], ["--title", "--revision", "--documentation"])
+        expected = {"org.opencontainers.image." + name: value for name, value in values.items()}
+        image = self.image(*options, self.wasm)
+        self.assertEqual(image.manifest["annotations"], expected)
+        self.assertEqual(image.config["config"]["Labels"], expected)
+        self.assertEqual(self.image("--artifact", *options, self.wasm).manifest["annotations"], expected)
+        path = self.write("a.toml", "".join(f'{name} = "{value}"\n' for name, value in values.items()).encode())
+        self.assertEqual(self.image("--from", path, self.wasm).files, image.files)
+
+    def test_describe_needs(self):
+        """In the annotation too, because this is what a web page shows"""
+        def describe(*options, text="Says hello."):
+            image = self.image("--describe-needs", *(["--description", text] if text else []), *options, self.wasm)
+            result = image.manifest["annotations"]["org.opencontainers.image.description"]
+            self.assertEqual(image.config["config"]["Labels"]["org.opencontainers.image.description"], result)
+            return result
+
+        self.assertEqual(describe(), "Says hello. Needs: nothing.")
+        self.assertEqual(describe(text="Says hello"), "Says hello. Needs: nothing.")
+        self.assertEqual(describe("--memory", "2M", text=None), "Needs: 2 MB of memory.")
+        self.assertEqual(
+            describe("--need", "net:/net=network,listen,about=To be a server\\, on port 80", "--need",
+                     "led:/dev/led=pin,out,optional", "--need", "key:env=KEY", "--need", "v:ocre=0.9.0", "--need",
+                     "camera:/dev/camera=com.example.camera", "--capability", "filesystem,optional", "--memory", "1500"),
+            "Says hello. Needs: a network in /net (To be a server, on port 80); the environment variable KEY; Ocre 0.9.0 or "
+            "newer; com.example.camera in /dev/camera; 1500 bytes of memory. Can also use: a pin in /dev/led; the "
+            "capability filesystem.")
+        # Without the option, the text is the one of the user
+        self.assertEqual(self.image("--description", "Says hello", "--memory", "2M", self.wasm)
+                         .manifest["annotations"]["org.opencontainers.image.description"], "Says hello")
+        path = self.write("a.toml", b'describe-needs = true\ndescription = "Hi"')
+        self.assertEqual(self.image("--from", path, self.wasm).manifest["annotations"]
+                         ["org.opencontainers.image.description"], "Hi. Needs: nothing.")
+        # A new protocol needs a text
+        self.assertEqual(ocre_image.THINGS.keys(), ocre_image.PROTOCOLS.keys())
+
     def test_every_option_is_used(self):
         """A new option needs a test"""
         text = self.run_tool("build", "--help").stdout.decode()
