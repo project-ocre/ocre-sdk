@@ -20,6 +20,7 @@ ocre-image COMMAND [OPTION...] [ARGUMENT...]
 | Command | What it does |
 |---------|--------------|
 | [`ocre-image build`](#ocre-image-build) | Makes a file with an image from a WebAssembly file, and can sign it |
+| [`ocre-image sign`](#ocre-image-sign) | Adds signatures to the images of files |
 | [`ocre-image store`](#ocre-image-store) | Writes the images of files into a working directory of Ocre |
 | [`ocre-image push`](#ocre-image-push) | Sends the images of a file to a registry |
 | [`ocre-image serve`](#ocre-image-serve) | Is a small registry for the other computers in the same network |
@@ -52,12 +53,12 @@ Usage: `ocre-image build -t NAME [-o FILE] [OPTION...] FILE [ARGUMENT...]`
 | `--compression none`, `--compression gzip` | If the layer is compressed. The default is `none`, because a board needs [more memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#layers) for the other one |
 | `--artifact` | Makes a [Wasm OCI Artifact](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#what-ocre-reads), for other programs that only read this format. It has no settings. So of the ones above, only `-t`, `-o`, `--platform`, `--version`, `--license`, `--source` and `--description` are possible, and the program has no arguments |
 | `--from FILE.toml` | Reads the options [from a file](#options-in-a-file) |
-| `--sign-key FILE` | [Signs](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) the image with this private key. `ocre-image` does not read the file: it gives its name to the program that signs. So it does not notice a key of another type that also has 256 bits, such as `secp256k1`. Only Ocre then refuses the public key |
+| `--sign-key FILE` | [Signs](#signatures) the image with this private key, of the type ECDSA P-384 or P-521. With several of them, the image gets one signature of each key |
 | `--sign-with PROGRAM` | The program that signs: `openssl`, which is the default, or `cosign`. With `cosign`, `--sign-key` can be everything that it accepts as a key |
 | `--output-storage DIR` | Writes the image into the [directory `images`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/how-it-works/StateInformation.md#images) of Ocre, and not to a file. The builds of the firmware use it. It cannot be used together with `-o` |
 | `--depfile FILE` | Also writes the names of all the files and directories that the image is made from, in the format of Make. It is for build systems, and needs `-o` |
 
-These options can be used more than once: `--need`, `--capability`, `--platform`, `--env`, `--volume`, `--file`, `--expose` and `--label`.
+These options can be used more than once: `--need`, `--capability`, `--platform`, `--env`, `--volume`, `--file`, `--expose`, `--label` and `--sign-key`.
 
 If the image needs a protocol that is [experimental](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/protocols/README.md#names-are-a-promise), or if it only runs on some processors, there is a line that begins with `Note:` in the standard error. The image is still made.
 
@@ -74,12 +75,25 @@ The file of `--from` is in the format TOML. The guide has [an example](https://g
 | `program` | A text: the `FILE` at the end of the command |
 | `arguments` | A list of texts: each `ARGUMENT` |
 | `need`, `capability`, `platform`, `env`, `volume`, `file`, `expose`, `label` | A list of texts, in the same form as for the option |
+| `sign-key` | A text, or a list of texts for several keys |
 | `artifact` | `true` or `false` |
 | The long name of any other option, without `--`, such as `tag` or `memory` | A text |
 
 - Paths in it start in the directory of this file, and not in the current one. A `sign-key` with `://` or with `pkcs11:` at the start is an address, and not a path.
 - An option in the command replaces the one in the file. If an option can be used more than once, both are used. The arguments of the program in the command replace all the ones in the file.
 - The file says what the image is, and not where it goes. So `output`, `output-storage`, `depfile` and `from` are not possible in it.
+
+### ocre-image sign
+
+Adds signatures to all the images of files, for example to the ones of Docker or Podman, or on another computer than the one that has built them. The images do not change, and the signatures that they already have stay. For each image, it prints its digest.
+
+Usage: `ocre-image sign --sign-key KEY [--sign-key KEY...] [--sign-with PROGRAM] FILE...`
+
+Each `FILE` is as for [`ocre-image push`](#ocre-image-push), and is replaced. If one of the signatures cannot be made, all the files stay as they were. What is not a part of the OCI format is lost, such as the older format that `docker save` also writes into its files.
+
+| Option | What it does |
+|--------|--------------|
+| `--sign-key FILE`, `--sign-with PROGRAM` | The same as for [`ocre-image build`](#ocre-image-build) |
 
 ### ocre-image store
 
@@ -113,7 +127,7 @@ Usage: `ocre-image push [--plain-http] [-u USER --password-stdin] FILE [NAME...]
 
 Without `-u`, it uses what `docker login` or `podman login` has saved. It takes the first of these [files](#files) that has a password for the registry. It also works if the password is in a program for passwords, such as the keychain of macOS (`credHelpers` and `credsStore`). [Log in to push](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#log-in-to-push) explains the ways.
 
-What the registry already has is not sent again. If the image has a signature, it is sent too.
+What the registry already has is not sent again. If the image has signatures, they are sent too.
 
 ### ocre-image serve
 
@@ -133,6 +147,74 @@ ocre pull --plain-http 192.168.1.10:5000/user/hello:1.0
 | `--port PORT` | The port. The default is 5000 |
 
 There is no encryption and no password. Everybody in the network can download the images while it runs, but nobody can change them.
+
+## Signatures
+
+With a signature, people can check that an image comes from you, and that nobody has changed it. [Signed images](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/SignedImages.md) explains how Ocre uses this.
+
+The type of the key is ECDSA P-384 or P-521. P-384 is the better choice if you have no reason for the other one: its signatures are smaller, and to check them is less work for a board. Keys of the type P-256 are not possible.
+
+### Create a key and sign an image
+
+You need the key only once. This asks for a new password:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -pkeyopt ec_param_enc:named_curve -aes256 -out release.key
+openssl pkey -in release.key -pubout -out release.pem
+```
+
+`release.key` is the private key. Keep it secret, and keep a copy. `release.pem` is the public key, for everybody who uses your images. Without `ec_param_enc:named_curve`, the `openssl` of macOS makes a key that other programs cannot read.
+
+Then build the image, and push it together with its signature:
+
+```sh
+ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar --sign-key release.key hello.wasm
+ocre-image push hello.tar
+```
+
+The signature has the format of [cosign](https://github.com/sigstore/cosign) 3, so this also checks it:
+
+```sh
+cosign verify --key release.pem --insecure-ignore-tlog=true ghcr.io/user/hello:1.0
+```
+
+- **The private key stays private.** `ocre-image` does not read the file. It gives its name to `openssl`, which asks for the password.
+- **With a key of the type P-521, `openssl` asks for the password twice.** The type decides which hash the signature needs, SHA-384 or SHA-512. A file with a password does not tell its type, so `ocre-image` first signs as for P-384, and only sees the type in the result.
+- **A key of another type that has the same size,** such as `brainpoolP384r1`, looks the same in the result. `ocre-image` does not notice it, but `cosign` and Ocre refuse its public key.
+- **After each change of the image,** sign it again: the signature is for the digest.
+
+### Two keys
+
+Each key makes a signature of its own, and each one is enough alone. This is useful to replace a key, or if some users can only check one of the types:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-521 -pkeyopt ec_param_enc:named_curve -aes256 -out large.key
+openssl pkey -in large.key -pubout -out large.pem
+ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar --sign-key release.key --sign-key large.key hello.wasm
+```
+
+An image can have at most 8 signatures. In the [file with the options](#options-in-a-file), this is a list:
+
+```toml
+sign-key = ["release.key", "large.key"]
+```
+
+### With cosign
+
+With `--sign-with cosign`, `--sign-key` can be everything that `cosign` accepts as a key, such as the address of a key in a cloud or on a USB device. For a file, `cosign` has its own format. `cosign generate-key-pair` only makes keys of the type P-256, so make the key with `openssl`, and import it. For a moment, this needs a file without a password:
+
+```sh
+(umask 077 && openssl pkey -in release.key -out plain.key)
+cosign import-key-pair --key plain.key --output-key-prefix release-cosign
+rm plain.key
+ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar --sign-key release-cosign.key --sign-with cosign hello.wasm
+```
+
+`cosign` asks for a new password, and writes `release-cosign.key` and `release-cosign.pub`. The public key is the same as `release.pem`.
+
+### Copies
+
+`oras copy -r` copies an image together with all its signatures. `skopeo copy` leaves them out. `podman load` refuses a file with signatures: use `podman pull oci-archive:hello.tar:1.0` instead, with the tag at the end.
 
 ## Exit status
 
@@ -180,7 +262,11 @@ If something is not right, no file is written, and an older one with the same na
 | `SOURCE_DATE_EPOCH is not a number of seconds` | Correct this [variable](#environment), or remove it |
 | `There is no program 'openssl', which has to sign the image` | Install it, or use `--sign-with cosign` |
 | `'openssl' did not sign the image` | Its own message is in the lines before. Usually the password or the file of the key is wrong |
-| `The key has to be of the type ECDSA P-256` | [Create one](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#sign-an-image) of this type |
+| `The key '...' cannot sign images. It has to be of the type ECDSA P-384 or P-521. ...` | Create one with the command in the message, or as [here](#create-a-key-and-sign-an-image). `cosign generate-key-pair` makes keys of the type P-256, which are not possible |
+| `--sign-key: 'release.key' is there twice` | Remove one of them. It can also be in the file of `--from` |
+| `The limit of Ocre is 8 signatures` | Use fewer keys. For `ocre-image sign`, the ones that the image already has count too |
+
+These messages are the same for `ocre-image sign`.
 
 ### If ocre-image store fails
 
@@ -262,6 +348,11 @@ ocre-image push hello.tar ghcr.io/user/hello:1.0 ghcr.io/user/hello:latest
 
 # Give it to a board in the same network
 ocre-image serve hello.tar
+
+# Sign an image that Podman has built
+podman save --format oci-archive -o hello.tar ghcr.io/user/hello:1.0
+ocre-image sign --sign-key release.key hello.tar
+ocre-image push hello.tar
 ```
 
 ## See also

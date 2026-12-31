@@ -124,7 +124,7 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 | `--label NAME=VALUE` | Any other information |
 | `--platform PLATFORM[=FILE]` | Several [platforms](#platforms) |
 | `--compression gzip` | A smaller file. But a board needs 41 KB more memory to load it, so the default is `none` |
-| `--sign-key FILE` | [Sign](#sign-an-image) the image with this private key |
+| `--sign-key FILE` | [Sign](#sign-an-image) the image with this private key. Several keys make several signatures |
 | `--sign-with openssl\|cosign` | The program that signs, `openssl` by default |
 | `--artifact` | A [Wasm OCI Artifact](https://tag-runtime.cncf.io/wgs/wasm/deliverables/wasm-oci-artifact/) instead. It has no place for arguments, needs and other settings |
 | `--from FILE.toml` | [Options from a file](#options-from-a-file) |
@@ -225,10 +225,10 @@ tools/ocre-image push -u user --password-stdin hello.tar ghcr.io/user/hello:late
 
 ### Sign an image
 
-With a signature, people can check that the image comes from you. The key is of the type ECDSA P-256, and you make it only once:
+With a signature, people can check that the image comes from you. The key is of the type ECDSA P-384, and you make it only once. P-521 is also possible:
 
 ```bash
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -out private.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -pkeyopt ec_param_enc:named_curve -aes256 -out private.pem
 openssl pkey -in private.pem -pubout -out public.pem
 tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar --sign-key private.pem hello.wasm
 tools/ocre-image push hello.tar
@@ -240,7 +240,9 @@ tools/ocre-image push hello.tar
 cosign verify --key public.pem --insecure-ignore-tlog=true ghcr.io/user/hello:1.0
 ```
 
-With `--sign-with cosign`, the key is one of cosign, or the address of a key that cosign can use. `podman load` refuses a file with a signature. Use `podman pull oci-archive:hello.tar:1.0` instead, with the tag at the end.
+With `--sign-with cosign`, the key is one of cosign, or the address of a key that cosign can use. `cosign generate-key-pair` makes keys of the type P-256, which are not possible. The [page of ocre-image](docs/ocre-image.md#signatures) explains how to import the key from above, how to sign with two keys, and how to sign a file that already exists.
+
+`podman load` refuses a file with a signature. Use `podman pull oci-archive:hello.tar:1.0` instead, with the tag at the end.
 
 ### Try it on a board, without a registry
 
