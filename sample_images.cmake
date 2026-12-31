@@ -13,12 +13,22 @@ set(OCRE_TESTING ghcr.io/project-ocre/testing)
 
 set(OCRE_REPOSITORY https://github.com/project-ocre/ocre-sdk)
 
+# A sample with a library that has another license sets this before
+if(NOT DEFINED OCRE_IMAGE_LICENSE)
+    set(OCRE_IMAGE_LICENSE Apache-2.0)
+endif()
+
 set(OCRE_IMAGE_OPTIONS
     --version ${OCRE_IMAGE_TAG}
-    --license Apache-2.0
+    --license ${OCRE_IMAGE_LICENSE}
     --source ${OCRE_REPOSITORY}
     --describe-needs
 )
+
+# Everybody who gets a program with the GPL also has to get its text
+if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/LICENSES/${OCRE_IMAGE_LICENSE}.txt)
+    list(APPEND OCRE_IMAGE_OPTIONS --file /LICENSE=${CMAKE_CURRENT_LIST_DIR}/LICENSES/${OCRE_IMAGE_LICENSE}.txt)
+endif()
 
 if(OCRE_IMAGE_REVISION)
     list(APPEND OCRE_IMAGE_OPTIONS --revision ${OCRE_IMAGE_REVISION})

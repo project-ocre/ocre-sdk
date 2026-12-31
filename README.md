@@ -63,6 +63,8 @@ Each sample has a page with its commands, and with what you see. The name of the
 | [modbus-client](samples/modbus-client/README.md) | A device for Modbus TCP | A network |
 | [log_mirror_forwarder](samples/log_mirror_forwarder/README.md) | A log in a web page, a file in the image, and MQTT | A network, and Linux |
 
+The samples `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder` contain the library Mongoose, so they have the [license](#license) GPL-2.0-only.
+
 There are no samples for a single board. The command that creates the container says which pin it gets, so the same image works on every board.
 
 The directory [testing](testing/README.md) has programs for the tests of Ocre.
@@ -460,3 +462,9 @@ This is different from before:
 ## Contributing
 
 Do you want to add a sample? Create a directory in `samples` with the program, a `CMakeLists.txt` that makes the image, and a `README.md`. Add it to the `CMakeLists.txt` and the table of the samples in the root, and open a pull request.
+
+## License
+
+Everything in this repository has the license [Apache-2.0](LICENSE), except for the four samples with the library [Mongoose](https://github.com/cesanta/mongoose): `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder`. They have the license [GPL-2.0-only](LICENSES/GPL-2.0-only.txt).
+
+Each image has its license in the label `org.opencontainers.image.licenses`.

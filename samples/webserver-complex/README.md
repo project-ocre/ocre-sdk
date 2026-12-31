@@ -38,3 +38,9 @@ curl http://localhost:8000/api/counter
 ```
 
 On a board, replace `localhost` with its address. `net iface` shows it on Zephyr, and `ifconfig` on NuttX. Ctrl-C stops the server.
+
+## License
+
+This program has the license [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt), and not Apache-2.0 as the rest of this repository, because Mongoose has it. The image has the text in the file `/LICENSE`.
+
+You can use and change the program. But if you give it to somebody else, also in a product, you have to give them its source code with the same license. Mongoose can also be [bought](https://www.mongoose.ws/licensing/) with another license. For your own server without Mongoose, start with [echo-server](../echo-server/README.md).

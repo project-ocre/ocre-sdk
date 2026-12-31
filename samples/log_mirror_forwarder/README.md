@@ -1,6 +1,6 @@
 # log_mirror_forwarder
 
-Shows a log file in a web page on port 8000. New lines appear there at once. It can also send them to an MQTT server.
+Shows a log file in a web page on port 8000. New lines appear there at once. It can also send them to an MQTT server. It uses the library [Mongoose](https://github.com/cesanta/mongoose).
 
 These instructions are for Linux. The program needs more memory than the other samples, because it keeps the last 200 lines, and uses a WebSocket for each browser.
 
@@ -70,3 +70,9 @@ Ctrl-C stops the program.
    ```sh
    mosquitto_sub -t "demo/syslog/lines"
    ```
+
+## License
+
+This program has the license [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt), and not Apache-2.0 as the rest of this repository, because Mongoose has it. The image has the text in the file `/LICENSE`.
+
+You can use and change the program. But if you give it to somebody else, also in a product, you have to give them its source code with the same license. Mongoose can also be [bought](https://www.mongoose.ws/licensing/) with another license. For your own server without Mongoose, start with [echo-server](../echo-server/README.md).
