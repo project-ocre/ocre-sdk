@@ -161,6 +161,29 @@ class Test(unittest.TestCase):
     def image(self, *arguments):
         return Image(self.build("-t", "ghcr.io/user/hello:1.0", *arguments).stdout)
 
+    def assertSigned(self, image, key=None, position=0):
+        """Another program checks it, with the hash that cosign uses for this key"""
+        entry = image.signatures[position]
+        self.assertEqual(entry["artifactType"], ocre_image.BUNDLE)
+        manifest = image.json(entry)
+        self.assertEqual(manifest["artifactType"], ocre_image.BUNDLE)
+        self.assertEqual(manifest["subject"], {key: image.top[key] for key in ("mediaType", "digest", "size")})
+        self.assertEqual(image.blob(manifest["config"]), b"{}")
+        bundle = image.json(manifest["layers"][0])["dsseEnvelope"]
+        payload = base64.b64decode(bundle["payload"])
+        statement = json.loads(payload)
+        self.assertEqual(statement["subject"], [{"digest": {"sha256": image.top["digest"][7:]}}])
+        self.assertEqual(statement["predicateType"], "https://sigstore.dev/cosign/sign/v1")
+        kind = bundle["payloadType"]
+        data = self.write("signed", f"DSSEv1 {len(kind)} {kind} {len(payload)} ".encode() + payload)
+        public = pathlib.Path(key or self.key).with_suffix(".pem")
+        text = subprocess.run(["openssl", "pkey", "-pubin", "-in", public, "-noout", "-text"], check=True,
+                              stdout=subprocess.PIPE).stdout
+        signature = self.write("signature", base64.b64decode(bundle["signatures"][0]["sig"]))
+        subprocess.run(["openssl", "dgst", "-sha512" if b"P-521" in text else "-sha384", "-verify", public,
+                        "-signature", signature, data], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+
 
 class Build(Test):
     ALL = ("--env", "MODE=auto", "-e", "TEXT=a\n\"b\" \u00e4=c", "--need", "led:/dev/led=pin,out,optional",
@@ -801,8 +824,10 @@ class Build(Test):
                 self.fails(message, "build", "-t", "a", option, "", self.wasm)
         path = self.write("a.toml", b'tag = "a"\nmemory = "2M"')
         self.fails("is not a size", "build", "--from", path, "--memory", "", self.wasm)
-        path = self.write("b.toml", b'sign-key = ""')
-        self.fails("--sign-key is empty", "build", "--from", path, "-t", "a", self.wasm)
+        for value in (b'""', b'["a", ""]'):
+            path = self.write("b.toml", b"sign-key = " + value)
+            self.fails("--sign-key is empty", "build", "--from", path, "-t", "a", self.wasm)
+        self.fails("--sign-key is empty", "sign", "--sign-key", "", self.wasm)
 
     def test_older_platform_names(self):
         """They become the ones that Ocre uses"""
@@ -931,8 +956,9 @@ class Build(Test):
         if shutil.which("openssl"):
             path = self.write("a.toml", b'tag = "a"\nprogram = "hello.wasm"\nsign-key = "key.key"')
             key = make_key(self.directory)
-            self.build("--from", path, "-o", output, "--depfile", str(depfile))
-            self.assertEqual(depfile.read_text(), f"{output}: {path} {self.wasm} {key}\n")
+            other = make_key(self.directory, "other", P521)
+            self.build("--from", path, "-o", output, "--depfile", str(depfile), "--sign-key", other)
+            self.assertEqual(depfile.read_text(), f"{output}: {path} {self.wasm} {key} {other}\n")
 
     def test_arguments(self):
         """Everything after the file is for the program, whatever it is"""
@@ -1459,7 +1485,10 @@ class Push(Test):
         self.assertIn("a/b:2", registry.manifests)
 
 
-def make_key(directory, name="key", kind=("EC", "-pkeyopt", "ec_paramgen_curve:P-256")):
+P256, P384, P521 = (("EC", "-pkeyopt", "ec_paramgen_curve:" + curve) for curve in ("P-256", "P-384", "P-521"))
+
+
+def make_key(directory, name="key", kind=P384):
     """Returns the path of the private key. The public one has the ending .pem instead."""
     path = directory / f"{name}.key"
     for command in (["genpkey", "-algorithm", *kind, "-out", path],
@@ -1480,7 +1509,12 @@ while [ $# -gt 1 ]; do
     esac
     shift
 done
-SIGNATURE=$(openssl dgst -sha256 -sign "$KEY" "$1" | openssl base64 -A)
+case "$(openssl pkey -in "$KEY" -noout -text)" in
+    *P-256*) HASH=sha256 ;;
+    *P-384*) HASH=sha384 ;;
+    *P-521*) HASH=sha512 ;;
+esac
+SIGNATURE=$(openssl dgst -$HASH -sign "$KEY" "$1" | openssl base64 -A)
 echo "{\\"messageSignature\\":{\\"signature\\":\\"$SIGNATURE\\"}}" > "$BUNDLE"
 """
 
@@ -1490,25 +1524,7 @@ class Sign(Test):
     def setUp(self):
         super().setUp()
         self.key = make_key(self.directory)
-
-    def assertSigned(self, image, key=None, position=0):
-        """Another program checks it"""
-        entry = image.signatures[position]
-        self.assertEqual(entry["artifactType"], ocre_image.BUNDLE)
-        manifest = image.json(entry)
-        self.assertEqual(manifest["artifactType"], ocre_image.BUNDLE)
-        self.assertEqual(manifest["subject"], {key: image.top[key] for key in ("mediaType", "digest", "size")})
-        self.assertEqual(image.blob(manifest["config"]), b"{}")
-        bundle = image.json(manifest["layers"][0])["dsseEnvelope"]
-        payload = base64.b64decode(bundle["payload"])
-        statement = json.loads(payload)
-        self.assertEqual(statement["subject"], [{"digest": {"sha256": image.top["digest"][7:]}}])
-        self.assertEqual(statement["predicateType"], "https://sigstore.dev/cosign/sign/v1")
-        kind = bundle["payloadType"]
-        data = self.write("signed", f"DSSEv1 {len(kind)} {kind} {len(payload)} ".encode() + payload)
-        signature = self.write("signature", base64.b64decode(bundle["signatures"][0]["sig"]))
-        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pathlib.Path(key or self.key).with_suffix(".pem")),
-                        "-signature", signature, data], check=True, stdout=subprocess.DEVNULL)
+        self.large = make_key(self.directory, "large", P521)
 
     def test_build(self):
         plain = self.image(self.wasm)
@@ -1525,13 +1541,95 @@ class Sign(Test):
         self.assertEqual(image.top["mediaType"], ocre_image.INDEX)
         self.assertSigned(image)
 
-    def test_cosign(self):
+    def test_several_keys(self):
+        """One signature for each, in this order, and each one is complete"""
+        other = make_key(self.directory, "other")
+        keys = [self.large, self.key, other]
+        image = self.image(*[f"--sign-key={key}" for key in keys], self.wasm)
+        self.assertEqual(len(image.signatures), 3)
+        for position, key in enumerate(keys):
+            self.assertSigned(image, key, position)
+            for wrong in keys[:position]:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.assertSigned(image, wrong, position)
+        self.assertEqual(image.top, self.image(self.wasm).top)
+
+    def test_length_of_signature(self):
+        """It says the curve, also if the numbers are smaller than usual"""
+        def signature(*sizes):
+            numbers = b"".join(b"\2" + bytes([size]) + b"\1" * size for size in sizes)
+            return b"\x30" + (b"\x81" if len(numbers) > 127 else b"") + bytes([len(numbers)]) + numbers
+
+        for curve, *sizes in (("P-384", 49, 49), ("P-384", 48, 47), ("P-384", 40, 42), ("P-521", 66, 66), ("P-521", 65, 60),
+                              (None, 33, 33), (None, 32, 32), (None, 67, 67), (None, 28, 29)):
+            self.assertEqual(ocre_image.curve_of(signature(*sizes)), curve, sizes)
+        for wrong in (b"", b"\x30", signature(48, 48)[:-1], signature(48, 48) + b"x", b"\x31" + signature(48, 48)[1:],
+                      b"\x30\x81" + signature(48, 48)[1:], b"\x30" * 256):
+            self.assertIsNone(ocre_image.curve_of(wrong))
+
+    def with_password(self, name, kind):
+        """Returns the status, what the terminal shows, and the image. The password is typed each time that somebody asks
+        for it."""
+        import fcntl
+        import pty
+        import termios
+        key, encrypted = make_key(self.directory, name, kind), self.directory / f"{name} encrypted.key"
+        subprocess.run(["openssl", "pkey", "-in", key, "-aes256", "-passout", "pass:a password", "-out", encrypted],
+                       check=True, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        terminal, end = pty.openpty()
+        output = self.directory / f"{name}.tar"
+        process = subprocess.Popen([sys.executable, str(PROGRAM), "build", "-t", "a", "-o", str(output), "--sign-key",
+                                    str(encrypted), self.wasm], stdin=end, stdout=subprocess.DEVNULL, stderr=end,
+                                   env=self.environment, start_new_session=True,
+                                   preexec_fn=lambda: fcntl.ioctl(end, termios.TIOCSCTTY, 0))
+        os.close(end)
+        text, answered = b"", 0
+        while True:
+            try:
+                data = os.read(terminal, 1000)
+            except OSError:
+                # On Linux, this is the end
+                data = b""
+            if not data:
+                break
+            text += data
+            if text.count(b"pass phrase for") > answered and text.endswith(b":"):
+                os.write(terminal, b"a password\n")
+                answered += 1
+        os.close(terminal)
+        return process.wait(), answered, text.decode(), output
+
+    @unittest.skipUnless(os.name == "posix", "it needs a terminal")
+    def test_password(self):
+        """openssl asks for it. Once for the default type, and nobody knows before that the other one needs another hash."""
+        status, answered, text, output = self.with_password("key", P384)
+        self.assertEqual((status, answered), (0, 1), text)
+        self.assertSigned(Image(output.read_bytes()))
+        self.assertNotIn("Note", text)
+        status, answered, text, output = self.with_password("large", P521)
+        self.assertEqual((status, answered), (0, 2), text)
+        self.assertSigned(Image(output.read_bytes()), self.large)
+        self.assertIn("Note: The key is of the type P-521", text)
+        status, answered, text, output = self.with_password("small", P256)
+        self.assertEqual((status, answered), (1, 1), text)
+        self.assertIn("It has to be of the type ECDSA P-384 or P-521", text)
+        self.assertFalse(output.exists())
+
+    def use_cosign(self):
         programs = self.directory / "bin"
         programs.mkdir()
         (programs / "cosign").write_text(COSIGN)
         (programs / "cosign").chmod(0o755)
         self.environment["PATH"] = f"{programs}:{self.environment['PATH']}"
-        self.assertSigned(self.image("--sign-with", "cosign", "--sign-key", self.key, self.wasm))
+        return programs
+
+    def test_cosign(self):
+        programs = self.use_cosign()
+        image = self.image("--sign-with", "cosign", "--sign-key", self.key, "--sign-key", self.large, self.wasm)
+        self.assertSigned(image)
+        self.assertSigned(image, self.large, 1)
+        self.fails("It has to be of the type ECDSA P-384 or P-521. To create one: openssl genpkey", "build", "-t", "a",
+                   "-o", "x.tar", "--sign-with", "cosign", "--sign-key", make_key(self.directory, "small", P256), self.wasm)
         # Nothing goes to the public log
         self.assertIn("--tlog-upload=false", (self.directory / "arguments").read_text())
         for script in ("#!/bin/sh\n", COSIGN.replace("messageSignature", "other")):
@@ -1557,11 +1655,15 @@ class Sign(Test):
         output = self.directory / "a.tar"
         build = ("build", "-t", "a", "-o", str(output), self.wasm)
         build = (*build[:-1], "--sign-key")
-        for name, kind in (("large", ("EC", "-pkeyopt", "ec_paramgen_curve:P-384")), ("rsa", ("RSA",)),
-                           ("other", ("EC", "-pkeyopt", "ec_paramgen_curve:P-224"))):
+        for name, kind in (("small", P256), ("rsa", ("RSA",)), ("other", ("EC", "-pkeyopt", "ec_paramgen_curve:P-224"))):
             with self.subTest(name):
-                self.fails("The key has to be of the type ECDSA P-256", *build,
-                           make_key(self.directory, name, kind), self.wasm)
+                key = make_key(self.directory, name, kind)
+                self.fails(f"The key '{key}' cannot sign images. It has to be of the type ECDSA P-384 or P-521. To create "
+                           "one: openssl genpkey -algorithm EC", *build, key, self.wasm)
+        # The first one is right, but then the image would only have a part of its signatures
+        self.fails("cannot sign images", *build, self.key, *build[-1:], key, self.wasm)
+        self.fails(f"--sign-key: '{self.key}' is there twice", *build, self.key, *build[-1:], self.key, self.wasm)
+        self.fails("The limit of Ocre is 8 signatures", *build[:-1], *[f"--sign-key=key{i}" for i in range(9)], self.wasm)
         # openssl says the reason before
         result = self.run_tool(*build, str(self.directory / "none"), self.wasm)
         self.assertEqual(result.returncode, 1)
@@ -1572,9 +1674,75 @@ class Sign(Test):
         self.fails("There is no program 'openssl', which has to sign the image", *build, self.key, self.wasm)
         self.assertFalse(output.exists())
 
+    def test_command_in_message(self):
+        """What it tells the user to do works, also with the openssl of macOS"""
+        with self.assertRaises(ocre_image.ImageError) as raised:
+            ocre_image.make_signature("openssl", make_key(self.directory, "small", P256), b"data")
+        command = str(raised.exception).partition("To create one: ")[2].split()
+        for program in {shutil.which("openssl"), "/usr/bin/openssl"}:
+            if not os.path.exists(program):
+                continue
+            # openssl also opens the terminal if it has the password, and on macOS it does not work if this is a socket
+            subprocess.run([program, *command[1:], "-pass", "pass:a password"], cwd=self.directory, check=True,
+                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            key = self.directory / "new.key"
+            self.assertIn(b"ENCRYPTED", key.read_bytes())
+            text = subprocess.run(["openssl", "pkey", "-in", key, "-passin", "pass:a password", "-pubout", "-text_pub"],
+                                  check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+            # Some programs do not read a key that has all the numbers of the curve instead of its name
+            self.assertIn(b"NIST CURVE: P-384", text)
+
+    def test_sign_files(self):
+        """An image that is already in a file, also one of another program"""
+        paths = [str(self.directory / name) for name in ("a.tar", "b.tar")]
+        self.build("-t", "a:1", "-o", paths[0], "--platform", "wasip1/wasm", "--platform", "wasip1/arm=" + self.aot,
+                   self.wasm)
+        self.build("-t", "b:1", "-o", paths[1], self.wasm)
+        before = [Image(pathlib.Path(path).read_bytes()) for path in paths]
+        result = self.run_tool("sign", "--sign-key", self.key, "--sign-key", self.large, *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().split(), [image.top["digest"] for image in before])
+        for path, old in zip(paths, before):
+            image = Image(pathlib.Path(path).read_bytes())
+            self.assertEqual(image.top, old.top)
+            self.assertEqual({name: image.files[name] for name in old.files if name != "index.json"},
+                             {name: data for name, data in old.files.items() if name != "index.json"})
+            # A board gets the small files first
+            self.assertEqual(image.names[:2], ["index.json", "oci-layout"])
+            self.assertEqual(len(image.files[image.names[-1]]), max(map(len, old.files.values())))
+            self.assertEqual(len(image.signatures), 2)
+            self.assertSigned(image)
+            self.assertSigned(image, self.large, 1)
+
+        # More of them are added, up to the limit
+        self.use_cosign()
+        other = make_key(self.directory, "other")
+        for _ in range(6):
+            result = self.run_tool("sign", "--sign-with", "cosign", "--sign-key", other, paths[0])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        image = Image(pathlib.Path(paths[0]).read_bytes())
+        self.assertEqual(len(image.signatures), 8)
+        self.assertSigned(image)
+        self.assertSigned(image, other, 7)
+        content = [pathlib.Path(path).read_bytes() for path in paths]
+        self.fails("The limit of Ocre is 8 signatures", "sign", "--sign-key", other, paths[1], paths[0])
+        self.fails("is not a tar file", "sign", "--sign-key", other, paths[1], self.wasm)
+        self.fails("cannot sign images", "sign", "--sign-key", self.key, "--sign-key",
+                   make_key(self.directory, "small", P256), paths[1])
+        self.assertEqual([pathlib.Path(path).read_bytes() for path in paths], content)
+        self.assertEqual(self.run_tool("sign", paths[0]).returncode, 2)
+
     def test_from_file(self):
         path = self.write("a.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = "key.key"\nsign-with = "openssl"')
         self.assertSigned(Image(self.build("--from", path).stdout))
+        path = self.write("list.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = ["key.key", "large.key"]')
+        # The one of the command line is added
+        image = Image(self.build("--from", path, "--sign-key", make_key(self.directory, "other")).stdout)
+        self.assertEqual(len(image.signatures), 3)
+        self.assertSigned(image)
+        self.assertSigned(image, self.large, 1)
+        self.fails("'sign-key' has to be a list of strings", "build", "--from",
+                   self.write("d.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = [1]'))
         path = self.write("b.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign_key = "key.key"')
         self.fails("there is no setting 'sign_key'", "build", "--from", path)
         path = self.write("c.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = "key.key"\nsign-with = "gpg"')
@@ -1582,11 +1750,13 @@ class Sign(Test):
 
     def test_store(self):
         path, images = str(self.directory / "a.tar"), self.directory / "images"
-        self.build("-t", "hello", "-o", path, "--sign-key", self.key, self.wasm)
+        self.build("-t", "hello", "-o", path, "--sign-key", self.key, "--sign-key", self.large, self.wasm)
         self.run_tool("store", str(images), path)
         stored, = images.glob("sha256-*/signature")
         image = Image(pathlib.Path(path).read_bytes())
-        self.assertEqual(stored.read_bytes(), image.blob(image.json(image.signatures[0])["layers"][0]) + b"\0")
+        self.assertEqual(stored.read_bytes(), b"".join(
+            image.blob(image.json(signature)["layers"][0]) + b"\0" for signature in image.signatures))
+        self.assertEqual(stored.read_bytes().count(b"\0"), 2)
         # The same, without the file in between. Each signature is a new one.
         other = self.directory / "other"
         self.build("-t", "hello", "--output-storage", str(other), "--sign-key", self.key, self.wasm)
@@ -1597,7 +1767,7 @@ class Sign(Test):
         registry = Registry(**options)
         self.addCleanup(registry.close)
         path = str(self.directory / "image.tar")
-        self.build("-t", f"{registry.host}/a/b:1", "-o", path, "--sign-key", self.key, self.wasm)
+        self.build("-t", f"{registry.host}/a/b:1", "-o", path, "--sign-key", self.key, "--sign-key", self.large, self.wasm)
         result = self.run_tool("push", path)
         self.assertEqual(result.returncode, 0, result.stderr)
         return registry, Image(pathlib.Path(path).read_bytes()), path
@@ -1605,8 +1775,9 @@ class Sign(Test):
     def test_push(self):
         registry, image, _ = self.push(referrers=True)
         self.assertEqual(registry.manifests["a/b:1"], image.blob(image.top))
-        entry = image.signatures[0]
-        self.assertEqual(registry.manifests["a/b:" + entry["digest"]], image.blob(entry))
+        self.assertEqual(len(image.signatures), 2)
+        for entry in image.signatures:
+            self.assertEqual(registry.manifests["a/b:" + entry["digest"]], image.blob(entry))
         tag = "a/b:" + image.top["digest"].replace(":", "-")
         self.assertNotIn(tag, registry.manifests)
 
@@ -1615,15 +1786,16 @@ class Sign(Test):
         tag = "a/b:" + image.top["digest"].replace(":", "-")
         index = json.loads(registry.manifests[tag])
         self.assertEqual([(entry["digest"], entry["artifactType"]) for entry in index["manifests"]],
-                         [(image.signatures[0]["digest"], ocre_image.BUNDLE)])
+                         [(signature["digest"], ocre_image.BUNDLE) for signature in image.signatures])
+        self.assertEqual(len(index["manifests"]), 2)
         # Again, the list does not change. Another signature is added, and the first one stays.
         self.assertEqual(self.run_tool("push", path).returncode, 0)
         self.assertEqual(json.loads(registry.manifests[tag]), index)
         self.build("-t", f"{registry.host}/a/b:1", "-o", path, "--sign-key", make_key(self.directory, "other"), self.wasm)
         self.assertEqual(self.run_tool("push", path).returncode, 0)
         entries = json.loads(registry.manifests[tag])["manifests"]
-        self.assertEqual(entries[0], index["manifests"][0])
-        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[:2], index["manifests"])
+        self.assertEqual(len(entries), 3)
         # Something else is there. It must not be lost.
         for content in (b'{"manifests":{}}', b'{"mediaType":"x","manifests":[]}'):
             registry.manifests[tag] = content

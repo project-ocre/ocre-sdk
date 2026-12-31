@@ -886,32 +886,79 @@ def run(command, **options):
     return result
 
 
-def make_signature(program, key, data):
-    """The program reads the key, and asks for its password. This one never sees them."""
-    if program == "openssl":
-        signature = run(["openssl", "dgst", "-sha256", "-sign", key], input=data).stdout
-    else:
-        # It could read the password from the standard input
-        with tempfile.TemporaryDirectory() as directory:
-            file, bundle = os.path.join(directory, "data"), os.path.join(directory, "bundle")
-            with open(file, "wb") as output:
-                output.write(data)
-            run(["cosign", "sign-blob", "--yes", "--tlog-upload=false", "--use-signing-config=false", "--key", key,
-                 "--bundle", bundle, file])
-            try:
-                with open(bundle, "rb") as result:
-                    signature = base64.b64decode(json.load(result)["messageSignature"]["signature"])
-            except (OSError, ValueError, KeyError, TypeError):
-                raise ImageError("ocre-image cannot read the signature of cosign. It needs version 3") from None
-    # Two numbers with at most 33 bytes. A larger key has more, a smaller one at most 64 in total, and RSA has another
-    # format. The numbers of this key could also be so small, but only once in some hundred million signatures.
-    if signature[:1] != b"\x30" or not 64 < len(signature) <= 72 or len(signature) != signature[1] + 2:
-        raise ImageError("The key has to be of the type ECDSA P-256")
+def curve_of(signature):
+    """Nothing else tells the curve of the key, because this program does not read it, and it can have a password.
+    Returns None for all the ones that cannot sign."""
+    # The size of what comes after it. From 128 on, there is one more byte.
+    header = re.match(rb"\x30(?:([\x00-\x7f])|\x81([\x80-\xff]))", signature)
+    if not header or header.end() + ord(header[1] or header[2]) != len(signature):
+        return None
+    # It has two numbers. With P-256, they have up to 33 bytes, with P-384 up to 49, and with P-521 up to 66. They can be
+    # smaller, but never by so much that it looks like another one of these.
+    for curve, smallest, largest in (("P-384", 73, 104), ("P-521", 105, 139)):
+        if smallest <= len(signature) <= largest:
+            return curve
+    return None
+
+
+def sign_with_openssl(key, data):
+    """The hash has to be the one of the curve, or cosign does not accept the signature"""
+    signature = run(["openssl", "dgst", "-sha384", "-sign", key], input=data).stdout
+    if curve_of(signature) == "P-521":
+        if sys.stderr.isatty():
+            print("Note: The key is of the type P-521, so openssl has to sign again, with SHA-512. If the key has a "
+                  "password, it asks for it again", file=sys.stderr)
+        signature = run(["openssl", "dgst", "-sha512", "-sign", key], input=data).stdout
     return signature
 
 
-def sign(layout, image, program, key):
-    """Add a signature in the format of cosign 3. It is an image of its own."""
+def sign_with_cosign(key, data):
+    """It chooses the hash by itself"""
+    # It could read the password from the standard input
+    with tempfile.TemporaryDirectory() as directory:
+        file, bundle = os.path.join(directory, "data"), os.path.join(directory, "bundle")
+        with open(file, "wb") as output:
+            output.write(data)
+        run(["cosign", "sign-blob", "--yes", "--tlog-upload=false", "--use-signing-config=false", "--key", key,
+             "--bundle", bundle, file])
+        try:
+            with open(bundle, "rb") as result:
+                return base64.b64decode(json.load(result)["messageSignature"]["signature"])
+        except (OSError, ValueError, KeyError, TypeError):
+            raise ImageError("ocre-image cannot read the signature of cosign. It needs version 3") from None
+
+
+def make_signature(program, key, data):
+    """The program reads the key, and asks for its password. This one never sees them."""
+    signature = (sign_with_openssl if program == "openssl" else sign_with_cosign)(key, data)
+    if not curve_of(signature):
+        raise ImageError(f"The key '{key}' cannot sign images. It has to be of the type ECDSA P-384 or P-521. To create "
+                         "one: openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -pkeyopt "
+                         "ec_param_enc:named_curve -aes256 -out new.key")
+    return signature
+
+
+def check_keys(keys):
+    """Before the first one asks for its password"""
+    # A script can have a variable that is not set. An image without a signature would be a surprise.
+    if "" in keys:
+        raise ImageError("--sign-key is empty")
+    for number, key in enumerate(keys):
+        if key in keys[:number]:
+            raise ImageError(f"--sign-key: '{key}' is there twice")
+
+
+def sign(layout, image, program, keys):
+    """Add a signature of each key"""
+    others = [entry for entry in layout.referrers_of(image["digest"]) if entry["artifactType"] == BUNDLE]
+    if len(others) + len(keys) > MAX_SIGNATURES:
+        raise ImageError(f"The limit of Ocre is {MAX_SIGNATURES} signatures")
+    for key in keys:
+        add_signature(layout, image, program, key)
+
+
+def add_signature(layout, image, program, key):
+    """In the format of cosign 3. It is an image of its own."""
     kind, statement = "application/vnd.in-toto+json", to_json({
         "_type": "https://in-toto.io/Statement/v1", "subject": [{"digest": {
             "sha256": image["digest"].partition(":")[2]}}],
@@ -979,8 +1026,7 @@ def build(options):
     image["annotations"] = {NAME_ANNOTATION: format_reference(reference), TAG_ANNOTATION: reference.tag}
     layout.images = [image]
     if options.sign_key:
-        if os.path.isfile(options.sign_key):
-            options.inputs.append(options.sign_key)
+        options.inputs += filter(os.path.isfile, options.sign_key)
         sign(layout, image, options.sign_with or "openssl", options.sign_key)
     elif options.sign_with:
         raise ImageError("--sign-with needs --sign-key")
@@ -990,6 +1036,23 @@ def build(options):
     if experimental:
         notes.append(f"These protocols are experimental, and can change in a later Ocre: {', '.join(experimental)}")
     return layout, image["digest"], notes
+
+
+def command_sign(options):
+    check_keys(options.sign_key)
+    files, digests = {}, []
+    for path in options.files:
+        layout = Layout.read(path)
+        images = [image for image in layout.images if is_image(image)]
+        if not images:
+            raise ImageError(f"'{path}' has no image")
+        for image in images:
+            sign(layout, image, options.sign_with, options.sign_key)
+            digests.append(image["digest"])
+        files[path] = layout.to_bytes()
+    # All of them or none, so the same command can run again
+    write_files(files)
+    print("\n".join(digests))
 
 
 # The storage of Ocre, for a firmware that already has images. Ocre reads these files, so they are what "ocre load"
@@ -1286,9 +1349,13 @@ def read_options(options):
             if isinstance(settings.get(name), list):
                 settings[name] = ["=".join([key, path and os.path.join(directory, path)] if equals else [key])
                                   for key, equals, path in (str(text).partition("=") for text in settings[name])]
-        # With cosign, it can also be an address
-        if isinstance(settings.get("sign-key"), str) and not re.match("$|pkcs11:|.*://", settings["sign-key"]):
-            settings["sign-key"] = os.path.join(directory, settings["sign-key"])
+        # Usually, there is only one
+        if isinstance(settings.get("sign-key"), str):
+            settings["sign-key"] = [settings["sign-key"]]
+        if isinstance(settings.get("sign-key"), list):
+            # With cosign, it can also be an address
+            settings["sign-key"] = [key if not isinstance(key, str) or re.match("$|pkcs11:|.*://", key) else
+                                    os.path.join(directory, key) for key in settings["sign-key"]]
         for key, value in settings.items():
             name = key.replace("-", "_")
             old = getattr(options, name, None)
@@ -1325,8 +1392,8 @@ def command_build(options):
     # The files and directories that were read
     options.inputs = []
     read_options(options)
-    # A script can have a variable that is not set. An image without a signature would be a surprise.
-    for name in ("sign_key", "output", "output_storage", "depfile"):
+    check_keys(options.sign_key)
+    for name in ("output", "output_storage", "depfile"):
         if getattr(options, name) == "":
             raise ImageError(f"--{name.replace('_', '-')} is empty")
     if options.output_storage and options.output is not None:
@@ -1702,6 +1769,11 @@ def command_serve(options):
 
 # Command line
 
+SIGN_KEY_HELP = ("sign the image with this private key, of the type ECDSA P-384 or P-521. Several keys make several "
+                 "signatures")
+SIGN_WITH_HELP = "the program that signs, openssl by default. With cosign, the key can also be the address of one"
+
+
 def create_parser():
     parser = argparse.ArgumentParser(prog="ocre-image", description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
@@ -1740,9 +1812,8 @@ def create_parser():
     add(["--description"], "TEXT", "what the program does")
     add(["--compression"], "none|gzip", "none by default. A board needs 41 KB more memory to load an image with gzip",
         choices=("none", "gzip"))
-    add(["--sign-key"], "FILE", "sign the image with this private key of the type ECDSA P-256")
-    add(["--sign-with"], "openssl|cosign", "the program that signs, openssl by default. With cosign, the key can also be "
-        "the address of one", choices=("openssl", "cosign"))
+    add(["--sign-key"], "FILE", SIGN_KEY_HELP, many=True)
+    add(["--sign-with"], "openssl|cosign", SIGN_WITH_HELP, choices=("openssl", "cosign"))
     command.add_argument("--artifact", action="store_true", help="make a Wasm OCI Artifact instead. It has no settings")
     command.add_argument("--from", dest="settings", metavar="FILE.toml", help="read the options from a file")
     command.add_argument("--depfile", metavar="FILE", help="write the names of all the files that the image is made "
@@ -1753,6 +1824,15 @@ def create_parser():
     singles.remove("output")
     singles.remove("output_storage")
     command.set_defaults(singles=singles + ["artifact"], lists=lists)
+
+    command = commands.add_parser(
+        "sign", allow_abbrev=False, help="sign the images in a file",
+        description="Adds signatures to all the images in tar files. The images do not change.")
+    command.set_defaults(function=command_sign)
+    command.add_argument("--sign-key", metavar="FILE", required=True, action="append", help=SIGN_KEY_HELP)
+    command.add_argument("--sign-with", metavar="openssl|cosign", default="openssl", choices=("openssl", "cosign"),
+                         help=SIGN_WITH_HELP)
+    command.add_argument("files", nargs="+", metavar="FILE", help="a file of 'ocre-image build', 'ocre save' or others")
 
     command = commands.add_parser(
         "store", allow_abbrev=False, help="write images to a working directory of Ocre, for a firmware",

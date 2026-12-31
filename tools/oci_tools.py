@@ -78,8 +78,10 @@ CMD ["one", "two words"]
 PODMAN_RUN = "podman run --rm --cgroups=disabled --annotation run.oci.handler=wasm"
 
 COSIGN_OPTIONS = "--allow-http-registry --allow-insecure-registry"
-COSIGN_VERIFY = f"cosign verify {COSIGN_OPTIONS} --insecure-ignore-tlog=true --key /work/key.pub"
-COSIGN_SIGN = (f"cosign sign --yes {COSIGN_OPTIONS} --key /work/import-cosign.key --use-signing-config=false "
+# It needs --key
+COSIGN_VERIFY_WITH = f"cosign verify {COSIGN_OPTIONS} --insecure-ignore-tlog=true"
+COSIGN_VERIFY = f"{COSIGN_VERIFY_WITH} --key key.pub"
+COSIGN_SIGN = (f"cosign sign --yes {COSIGN_OPTIONS} --key import-cosign.key --use-signing-config=false "
                "--tlog-upload=false")
 
 USER, PASSWORD = "user", "a password"
@@ -96,7 +98,8 @@ def docker(*arguments):
 
 class Tools:
     """The container. The directory /work in it has the program args.wasm, args.aot, which only looks like a compiled
-    one, the directory web, a Containerfile, and the keys key.pem and key.pub, which cosign has as import-cosign.key."""
+    one, the directory web, a Containerfile, and the P-384 keys key.pem and key.pub, which cosign has as
+    import-cosign.key. key-521.pem, key-521.pub and import-cosign-521.key are the same for P-521."""
 
     def __init__(self, directory, name=NAME, options=()):
         self.name = name
@@ -160,9 +163,10 @@ class Tools:
         self.write("Containerfile", CONTAINERFILE)
         self.run("wat2wasm args.wat && printf '\\0aot\\6\\0\\0\\0' > args.aot && mkdir web && echo Hello > web/index.html && "
                  "ln -s index.html web/start.html")
-        self.run("openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out key.pem && "
-                 "openssl pkey -in key.pem -pubout -out key.pub && "
-                 "cosign import-key-pair --key key.pem --output-key-prefix import-cosign")
+        for curve, suffix in (("P-384", ""), ("P-521", "-521")):
+            self.run(f"openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:{curve} -out key{suffix}.pem && "
+                     f"openssl pkey -in key{suffix}.pem -pubout -out key{suffix}.pub && "
+                     f"cosign import-key-pair --key key{suffix}.pem --output-key-prefix import-cosign{suffix}")
         for registry in (REGISTRY, OLD_REGISTRY, PRIVATE_REGISTRY):
             self.run(f"printf '[[registry]]\\nlocation = \"{registry}\"\\ninsecure = true\\n' "
                      ">> /etc/containers/registries.conf.d/test.conf")

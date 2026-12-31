@@ -18,10 +18,39 @@ import tempfile
 import unittest
 
 import oci_tools
-from oci_tools import (ARGUMENTS, COSIGN_SIGN, COSIGN_VERIFY, OLD_REGISTRY, OUTPUT, PASSWORD, PODMAN_RUN,
-                       PRIVATE_REGISTRY, REGISTRY, USER, docker)
+from oci_tools import (ARGUMENTS, COSIGN_SIGN, COSIGN_VERIFY, COSIGN_VERIFY_WITH, OLD_REGISTRY, OUTPUT, PASSWORD,
+                       PODMAN_RUN, PRIVATE_REGISTRY, REGISTRY, USER, docker)
 
 TOOLS = pathlib.Path(__file__).resolve().parent
+
+SIGN = "--sign-key key.pem --sign-key key-521.pem"
+
+# Writes a file with the image of the second one, and the signatures of the first one, after a change
+ALTER = """\
+import base64
+import importlib.machinery
+import json
+import sys
+
+ocre_image = importlib.machinery.SourceFileLoader("ocre_image", "/usr/local/bin/ocre-image").load_module()
+source, target = (ocre_image.Layout.read(path) for path in sys.argv[1:3])
+old, new = (layout.images[0]["digest"][7:].encode() for layout in (source, target))
+for entry in source.referrers:
+    manifest = json.loads(source.blobs[entry["digest"]])
+    bundle = json.loads(source.blobs[manifest["layers"][0]["digest"]])
+    envelope = bundle["dsseEnvelope"]
+    statement = base64.b64decode(envelope["payload"])
+    signature = bytearray(base64.b64decode(envelope["signatures"][0]["sig"]))
+    CHANGE
+    envelope["payload"] = base64.b64encode(statement).decode()
+    envelope["signatures"][0]["sig"] = base64.b64encode(signature).decode()
+    manifest["layers"] = [target.add(ocre_image.BUNDLE, ocre_image.to_json(bundle))]
+    manifest["subject"] = {key: target.images[0][key] for key in ("mediaType", "digest", "size")}
+    target.add(ocre_image.EMPTY, b"{}")
+    target.referrers.append(target.add(ocre_image.MANIFEST, ocre_image.to_json(manifest)))
+with open(sys.argv[3], "wb") as file:
+    file.write(target.to_bytes())
+"""
 
 box = None
 options = None
@@ -82,7 +111,7 @@ class Podman(CompatibilityTest):
 
     def test_file_with_signature(self):
         """'podman load' refuses a file with more than the image, and 'podman pull' does not"""
-        self.build("--sign-key key.pem")
+        self.build(SIGN)
         box.run(f"podman pull oci-archive:{self.file}:1")
         self.check_podman(self.name)
 
@@ -125,7 +154,7 @@ class Docker(CompatibilityTest):
         return image
 
     def test_load(self):
-        for more in ("", "--compression gzip", "--sign-key key.pem"):
+        for more in ("", "--compression gzip", SIGN):
             with self.subTest(more):
                 image = self.load(more)
                 self.assertEqual("wasip1", image["Os"])
@@ -164,7 +193,7 @@ class Containerd(CompatibilityTest):
         self.check_run()
 
     def test_import(self):
-        for more in ("", "--compression gzip", "--sign-key key.pem"):
+        for more in ("", "--compression gzip", SIGN):
             with self.subTest(more):
                 digest = self.build(more)
                 box.run(f"ctr images import --local --snapshotter native --platform wasip1/wasm {self.file}")
@@ -175,7 +204,7 @@ class Containerd(CompatibilityTest):
 class OtherTools(CompatibilityTest):
     def test_skopeo(self):
         """Copy a file to a registry and back. The image stays the same."""
-        for more in ("", "--compression gzip", "--sign-key key.pem"):
+        for more in ("", "--compression gzip", SIGN):
             with self.subTest(more):
                 digest = self.build(more)
                 box.run(f"skopeo copy --preserve-digests oci-archive:{self.file}:1 docker://{self.name} && rm -f back.tar && "
@@ -200,13 +229,14 @@ class OtherTools(CompatibilityTest):
 
     def test_oras(self):
         """A copy with everything that belongs to the image, from the file and from the registry"""
-        digest = self.push("--sign-key key.pem")
+        digest = self.push(SIGN)
         for number, source in enumerate((f"--from-plain-http {self.name}", f"--from-oci-layout {self.file}:1")):
             with self.subTest(source):
                 other = f"{REGISTRY}/test/oras-copy:{number}"
                 box.run(f"oras copy -r --to-plain-http {source} {other}")
                 self.assertEqual(digest, box.run(f"oras resolve --plain-http {other}").strip())
-                box.run(f"{COSIGN_VERIFY} {other}")
+                for key in ("key.pub", "key-521.pub"):
+                    box.run(f"{COSIGN_VERIFY_WITH} --key {key} {other}")
 
     def test_oras_platforms(self):
         self.push("--platform wasip1/wasm --platform wasip1/arm/v8m=args.aot")
@@ -225,25 +255,104 @@ class OtherTools(CompatibilityTest):
 
 
 class Signatures(CompatibilityTest):
+    KEYS = ("key.pub", "key-521.pub")
+    # What cosign says
+    NONE, WRONG_KEY, OTHER_IMAGE = ("no signatures found", "accepted signatures do not match threshold",
+                                    "artifact digest does not match any digest in statement")
+
+    def verify(self, name, key):
+        """Returns what cosign prints. It only gets this key."""
+        return box.run(f"{COSIGN_VERIFY_WITH} --key {key} {name}")
+
+    def refuses(self, reason, name, key):
+        self.assertIn(reason, box.fails(f"{COSIGN_VERIFY_WITH} --key {key} {name}"))
+
     def test_cosign_verifies(self):
-        """Also with a registry that does not know what refers to an image"""
+        """Each signature alone, also with a registry that does not know what refers to an image"""
         for registry in (REGISTRY, OLD_REGISTRY):
-            for more in ("--sign-key key.pem", "--sign-key import-cosign.key --sign-with cosign"):
+            for more in (SIGN, "--sign-key import-cosign.key --sign-key import-cosign-521.key --sign-with cosign"):
                 with self.subTest(registry=registry, more=more):
                     name = f"{registry}/test/{'cosign' if 'cosign' in more else 'openssl'}:1"
                     digest = self.push(more, name)
-                    self.assertIn(digest, box.run(f"{COSIGN_VERIFY} {name}"))
+                    for key in self.KEYS:
+                        self.assertIn(digest, self.verify(name, key))
 
-    def test_other_key(self):
+    def test_one_key(self):
+        """The other key is not accepted for it"""
+        for private, right, wrong in (("key.pem", *self.KEYS), ("key-521.pem", *self.KEYS[::-1])):
+            name = f"{REGISTRY}/test/only-{private}:1"
+            digest = self.push(f"--sign-key {private}", name)
+            self.assertIn(digest, self.verify(name, right))
+            self.refuses(self.WRONG_KEY, name, wrong)
+
+    def test_keys_of_cosign(self):
+        """It only creates keys of the type P-256"""
         box.run("[ -f other.key ] || cosign generate-key-pair --output-key-prefix other")
-        self.push("--sign-key other.key --sign-with cosign")
-        box.fails(f"{COSIGN_VERIFY} {self.name}")
+        self.assertIn("It has to be of the type ECDSA P-384 or P-521", box.fails(
+            f"ocre-image build -t {self.name} -o {self.file} --sign-key other.key --sign-with cosign args.wasm"))
+        self.push(SIGN)
+        self.refuses(self.WRONG_KEY, self.name, "other.pub")
+
+    def test_altered(self):
+        """The signatures of an image do not fit to another one, and a signature with another bit is not valid"""
+        self.build(SIGN)
+        box.run(f"ocre-image build -t {self.name} -o other.tar args.wasm other")
+        for number, (reason, change) in enumerate((
+                (self.OTHER_IMAGE, "pass"), (self.WRONG_KEY, "statement = statement.replace(old, new)"),
+                (self.WRONG_KEY, "signature[-1] ^= 1"))):
+            box.write("alter.py", ALTER.replace("CHANGE", change))
+            name = f"{REGISTRY}/test/altered:{number}"
+            box.run(f"python3 -B alter.py {self.file} other.tar altered.tar && ocre-image push altered.tar {name}")
+            for key in self.KEYS:
+                self.refuses(reason, name, key)
+        # Without a change, the same way works
+        box.write("alter.py", ALTER.replace("CHANGE", "pass"))
+        box.run(f"python3 -B alter.py {self.file} {self.file} altered.tar && ocre-image push altered.tar {self.name}")
+        for key in self.KEYS:
+            self.verify(self.name, key)
+
+    def test_sign_files(self):
+        """Also the files of other programs"""
+        for number, command in enumerate((
+                f"ocre-image build -t {self.name} -o signed.tar args.wasm",
+                f"podman build --platform wasip1/wasm -t {self.name} . && podman save --format oci-archive -o signed.tar "
+                f"{self.name}",
+                f"oras cp --from-plain-http --to-oci-layout {self.name} signed && tar cf signed.tar -C signed .")):
+            with self.subTest(number):
+                box.run(f"rm -rf signed signed.tar; {command}")
+                digest = box.run(f"ocre-image sign {SIGN} signed.tar").strip()
+                box.run(f"ocre-image push signed.tar {self.name}")
+                self.assertEqual(digest, box.run(f"oras resolve --plain-http {self.name}").strip())
+                for key in self.KEYS:
+                    self.assertIn(digest, self.verify(self.name, key))
 
     def test_cosign_signs(self):
-        """An image that was already in the registry"""
+        """An image that was already in the registry, with one key after the other"""
         self.push()
-        box.fails(f"{COSIGN_VERIFY} {self.name}")
-        box.run(f"{COSIGN_SIGN} {self.name} && {COSIGN_VERIFY} {self.name}")
+        for key in self.KEYS:
+            self.refuses(self.NONE, self.name, key)
+        box.run(f"{COSIGN_SIGN} {self.name}")
+        self.verify(self.name, self.KEYS[0])
+        self.refuses(self.WRONG_KEY, self.name, self.KEYS[1])
+        box.run(f"{COSIGN_SIGN.replace('import-cosign.key', 'import-cosign-521.key')} {self.name}")
+        for key in self.KEYS:
+            self.verify(self.name, key)
+
+    def test_copies(self):
+        """oras copies all the signatures. For skopeo, they are another image, and only with a registry that does not know
+        what refers to an image."""
+        for registry in (REGISTRY, OLD_REGISTRY):
+            digest = self.push(SIGN, f"{registry}/test/original:1")
+            box.run(f"oras copy -r --from-plain-http --to-plain-http {registry}/test/original:1 {registry}/test/by-oras:1")
+            for key in self.KEYS:
+                self.assertIn(digest, self.verify(f"{registry}/test/by-oras:1", key))
+        copy = "skopeo copy --all --preserve-digests docker://{0}/test/original:{1} docker://{0}/test/by-skopeo:{1}"
+        box.run(copy.format(OLD_REGISTRY, 1))
+        for key in self.KEYS:
+            self.refuses(self.NONE, f"{OLD_REGISTRY}/test/by-skopeo:1", key)
+        box.run(copy.format(OLD_REGISTRY, digest.replace(":", "-")))
+        for key in self.KEYS:
+            self.assertIn(digest, self.verify(f"{OLD_REGISTRY}/test/by-skopeo:1", key))
 
 
 class Registries(CompatibilityTest):
@@ -279,11 +388,12 @@ class Registries(CompatibilityTest):
             box.run("pkill -f 'ocre-image serve'")
 
     def test_serve(self):
-        digest = self.build("--sign-key key.pem", f"{REGISTRY}/test/served:1")
+        digest = self.build(SIGN, f"{REGISTRY}/test/served:1")
         with self.serve() as name:
             box.run(f"podman pull --tls-verify=false {name}")
             self.check_podman(name)
-            box.run(f"rm -f back.tar; skopeo copy --preserve-digests --src-tls-verify=false docker://{name} oci-archive:back.tar:1")
+            box.run(f"rm -f back.tar; skopeo copy --preserve-digests --src-tls-verify=false docker://{name} "
+                    "oci-archive:back.tar:1")
             self.assertIn(digest, box.run("tar xOf back.tar index.json"))
             self.assertEqual(digest, box.run(f"oras resolve --plain-http {name}").strip())
             box.run(f"{COSIGN_VERIFY} {name}")
