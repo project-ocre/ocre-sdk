@@ -465,6 +465,12 @@ Do you want to add a sample? Create a directory in `samples` with the program, a
 
 ## License
 
-Everything in this repository has the license [Apache-2.0](LICENSE), except for the four samples with the library [Mongoose](https://github.com/cesanta/mongoose): `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder`. They have the license [GPL-2.0-only](LICENSES/GPL-2.0-only.txt).
+| What | License |
+|------|---------|
+| The library in [`ocre-sdk`](ocre-sdk), which becomes a part of your program | [Apache-2.0 WITH LLVM-exception](ocre-sdk/LICENSE) |
+| The four samples with the library [Mongoose](https://github.com/cesanta/mongoose): `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder` | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) |
+| Everything else, such as the other samples and `ocre-image` | [Apache-2.0](LICENSE) |
+
+Your own program can have any license, also a commercial one or the GPL. With the exception, you do not have to give the license of the library to the people who get your compiled program.
 
 Each image has its license in the label `org.opencontainers.image.licenses`.
