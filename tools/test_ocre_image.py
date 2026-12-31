@@ -1528,12 +1528,16 @@ class Push(Test):
 P256, P384, P521 = (("EC", "-pkeyopt", "ec_paramgen_curve:" + curve) for curve in ("P-256", "P-384", "P-521"))
 
 
-def make_key(directory, name="key", kind=P384):
+def make_key(directory, name="key", kind=P384, password=None):
     """Returns the path of the private key. The public one has the ending .pem instead."""
     path = directory / f"{name}.key"
     for command in (["genpkey", "-algorithm", *kind, "-out", path],
                     ["pkey", "-in", path, "-pubout", "-out", path.with_suffix(".pem")]):
         subprocess.run(["openssl", *map(str, command)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if password:
+        encrypted = subprocess.run(["openssl", "pkey", "-in", str(path), "-aes256", "-passout", f"pass:{password}"],
+                                   check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+        path.write_bytes(encrypted)
     return str(path)
 
 
@@ -1640,6 +1644,24 @@ class Sign(Test):
         return process.wait(), answered, text.decode(), output
 
     @unittest.skipUnless(os.name == "posix", "it needs a terminal")
+    def test_password_of_a_script(self):
+        """Nobody has to type it, also for several images and with a key that has to sign twice"""
+        keys = [make_key(self.directory, name, kind, "a password") for name, kind in (("key", P384), ("large", P521))]
+        paths = [str(self.directory / f"{name}.tar") for name in ("a", "b")]
+        for path in paths:
+            self.build("-t", "a", "-o", path, self.wasm)
+        options = [word for key in keys for word in ("--sign-key", key)]
+        self.environment["OCRE_IMAGE_KEY_PASSWORD"] = "wrong"
+        result = self.run_tool("sign", *options, *paths)
+        self.assertEqual(result.returncode, 1)
+        # The first lines are from openssl
+        self.assertIn(b"'openssl' did not sign the image", result.stderr)
+        self.environment["OCRE_IMAGE_KEY_PASSWORD"] = "a password"
+        result = self.run_tool("sign", *options, *paths)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        for path in paths:
+            self.assertEqual(len(Image(pathlib.Path(path).read_bytes()).signatures), 2)
+
     def test_password(self):
         """openssl asks for it. Once for the default type, and nobody knows before that the other one needs another hash."""
         status, answered, text, output = self.with_password("key", P384)
