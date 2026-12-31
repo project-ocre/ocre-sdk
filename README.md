@@ -6,7 +6,7 @@ A container does not need functions of Ocre. It uses the ones of its C library, 
 
 ## Build your first sample
 
-You need Git, CMake 3.20 or newer, Make or Ninja, and Python 3.8 or newer. You do not need Docker. CMake downloads the compiler by itself, which is about 120 MB. If you only have Ninja, and not Make, use `cmake -B build -G Ninja` instead of `cmake -B build`, here and in the pages of the samples.
+You need Git, CMake 3.20 or newer, Make or Ninja, and Python 3.12 or newer. You do not need Docker. CMake downloads the compiler by itself, which is about 120 MB. If you only have Ninja, and not Make, use `cmake -B build -G Ninja` instead of `cmake -B build`, here and in the pages of the samples.
 
 ```sh
 git clone https://github.com/project-ocre/ocre-sdk.git
@@ -90,7 +90,7 @@ ocre run --rm ghcr.io/project-ocre/samples/hello-world:edge
 
 ## OCI images
 
-An image for Ocre is a normal [OCI image](https://github.com/opencontainers/image-spec), as the ones of Docker and Podman. [`tools/ocre-image`](docs/ocre-image.md) makes one from a `.wasm` file. It only needs Python 3.8 or newer: no Docker, no account and no other packages. `ocre-image build --help` shows all the options.
+An image for Ocre is a normal [OCI image](https://github.com/opencontainers/image-spec), as the ones of Docker and Podman. [`tools/ocre-image`](docs/ocre-image.md) makes one from a `.wasm` file. It only needs Python 3.12 or newer: no Docker, no account and no other packages. `ocre-image build --help` shows all the options.
 
 ```bash
 tools/ocre-image build -t hello:1.0 -o hello.tar hello.wasm
@@ -175,7 +175,7 @@ tools/ocre-image build -t ghcr.io/user/hello:1.0 -o hello.tar \
 
 ### Options from a file
 
-The file has the long names of the options, and needs Python 3.11. `program` is the `.wasm` file, and `arguments` are the ones of the program. Paths start in the directory of this file. An option in the command line replaces the one in the file. The ones that are possible more than once are added:
+The file has the long names of the options. `program` is the `.wasm` file, and `arguments` are the ones of the program. Paths start in the directory of this file. An option in the command line replaces the one in the file. The ones that are possible more than once are added:
 
 ```toml
 tag = "ghcr.io/user/hello:1.0"

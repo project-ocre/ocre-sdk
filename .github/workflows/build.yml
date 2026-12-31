@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.8", "3.x"]
+        python: ["3.12", "3.x"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

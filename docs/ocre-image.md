@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 `ocre-image` builds OCI images from WebAssembly programs, and pushes them to a registry. This page is for anyone who already knows what to do, and looks for an option or an error. [Building images](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md) is the guide, with examples for each step.
 
-**It is not a part of `ocre`.** It runs on the computer where you build images, with Linux, macOS or another system that has Python 3.8 or newer. It is one file in the [Ocre SDK](https://github.com/project-ocre/ocre-sdk), `tools/ocre-image`, and needs no Docker and no other packages. [Here](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#with-ocre-image) is how to get it. The packages and the firmware of Ocre do not have it.
+**It is not a part of `ocre`.** It runs on the computer where you build images, with Linux, macOS or another system that has Python 3.12 or newer. It is one file in the [Ocre SDK](https://github.com/project-ocre/ocre-sdk), `tools/ocre-image`, and needs no Docker and no other packages. [Here](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#with-ocre-image) is how to get it. The packages and the firmware of Ocre do not have it.
 
 ## Synopsis
 
@@ -67,7 +67,7 @@ An image that is over one of the [limits of Ocre](https://github.com/project-ocr
 
 #### Options in a file
 
-The file of `--from` is in the format TOML, and needs Python 3.11 or newer. The guide has [an example](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#options-in-a-file).
+The file of `--from` is in the format TOML. The guide has [an example](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/BuildingImages.md#options-in-a-file).
 
 | Name in the file | Value |
 |------------------|-------|
@@ -176,7 +176,6 @@ If something is not right, no file is written, and an older one with the same na
 | `'org.project-ocre.x' belongs to Ocre. Use --need, --memory, --capability or --runtime` | These options write the labels of Ocre, and check the value |
 | `The format of --artifact has no place for arguments, needs and other settings. Only --version, --license, --source and --description are possible` | Make a normal image, without `--artifact` |
 | `The format of --artifact cannot say what a compiled file (AOT) needs` | The same |
-| `--from needs Python 3.11 or newer` | Use a newer Python, or write the options in the command |
 | `'hello.toml': there is no setting 'args'` | Check the [names](#options-in-a-file) |
 | `SOURCE_DATE_EPOCH is not a number of seconds` | Correct this [variable](#environment), or remove it |
 | `There is no program 'openssl', which has to sign the image` | Install it, or use `--sign-with cosign` |
