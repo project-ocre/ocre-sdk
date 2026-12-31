@@ -6,7 +6,7 @@
 """A container with the real tools for OCI images, for the tests of compatibility.
 
 It has Podman with crun, skopeo, oras, wkg, cosign, containerd with a shim for WebAssembly, and two registries. The
-tests of Ocre use it too. It needs Docker, and Python 3.8.
+tests of Ocre use it too. It needs Docker, and Python 3.12.
 """
 
 import hashlib

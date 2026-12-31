@@ -230,10 +230,6 @@ class Build(Test):
             self.assertTrue(f'"{long}"' in source or short and f'"{short}"' in source, long)
 
     def test_from_file(self):
-        if sys.version_info < (3, 11):
-            self.write("a.toml", b"")
-            self.fails("needs Python 3.11", "build", "--from", str(self.directory / "a.toml"))
-            return
         path = self.write("a.toml", rb'''
             tag = "ghcr.io/user/hello:1.0"
             program = "hello.wasm"
@@ -339,10 +335,9 @@ class Build(Test):
         # The root can also get a directory
         self.assertEqual("hello", self.image("--file", f"/={site}", self.wasm).config["config"]["Entrypoint"][0][1:6])
 
-        if sys.version_info >= (3, 11):
-            path = self.write("files.toml", b'tag = "a"\nprogram = "hello.wasm"\nfile = ["/web=site"]\n')
-            self.assertEqual(self.build("-t", "a", "--file", f"/web={site}", self.wasm).stdout,
-                             self.build("--from", path).stdout)
+        path = self.write("files.toml", b'tag = "a"\nprogram = "hello.wasm"\nfile = ["/web=site"]\n')
+        self.assertEqual(self.build("-t", "a", "--file", f"/web={site}", self.wasm).stdout,
+                         self.build("--from", path).stdout)
 
         (site / "directory").symlink_to(site / "b")
         self.fails("link to a directory", "build", "-t", "a", "--file", f"/web={site}", self.wasm)
@@ -782,11 +777,10 @@ class Build(Test):
                                 ("--from", "")):
             with self.subTest(option=option):
                 self.fails(message, "build", "-t", "a", option, "", self.wasm)
-        if sys.version_info >= (3, 11):
-            path = self.write("a.toml", b'tag = "a"\nmemory = "2M"')
-            self.fails("is not a size", "build", "--from", path, "--memory", "", self.wasm)
-            path = self.write("b.toml", b'sign-key = ""')
-            self.fails("--sign-key is empty", "build", "--from", path, "-t", "a", self.wasm)
+        path = self.write("a.toml", b'tag = "a"\nmemory = "2M"')
+        self.fails("is not a size", "build", "--from", path, "--memory", "", self.wasm)
+        path = self.write("b.toml", b'sign-key = ""')
+        self.fails("--sign-key is empty", "build", "--from", path, "-t", "a", self.wasm)
 
     def test_older_platform_names(self):
         """They become the ones that Ocre uses"""
@@ -912,7 +906,7 @@ class Build(Test):
         self.assertEqual(pathlib.Path(self.wasm).read_bytes(), WASM + b"program")
         self.fails("are the same file", "build", "-t", "b", "-o", str(self.directory / "new"), "--depfile",
                    str(self.directory / "new"), self.wasm)
-        if sys.version_info >= (3, 11) and shutil.which("openssl"):
+        if shutil.which("openssl"):
             path = self.write("a.toml", b'tag = "a"\nprogram = "hello.wasm"\nsign-key = "key.key"')
             key = make_key(self.directory)
             self.build("--from", path, "-o", output, "--depfile", str(depfile))
@@ -1523,7 +1517,6 @@ class Sign(Test):
             self.fails("cannot read the signature of cosign", "build", "-t", "a", "-o", "x.tar", "--sign-with", "cosign",
                        "--sign-key", self.key, self.wasm)
 
-    @unittest.skipIf(sys.version_info < (3, 11), "it needs Python 3.11")
     def test_address_of_key(self):
         """It is not a file next to the file with the options"""
         script = self.directory / "bin" / "cosign"
@@ -1557,7 +1550,6 @@ class Sign(Test):
         self.fails("There is no program 'openssl', which has to sign the image", *build, self.key, self.wasm)
         self.assertFalse(output.exists())
 
-    @unittest.skipIf(sys.version_info < (3, 11), "it needs Python 3.11")
     def test_from_file(self):
         path = self.write("a.toml", b'tag = "a:1"\nprogram = "hello.wasm"\nsign-key = "key.key"\nsign-with = "openssl"')
         self.assertSigned(Image(self.build("--from", path).stdout))

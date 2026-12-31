@@ -29,6 +29,11 @@ import urllib.request
 import zlib
 from collections import namedtuple
 
+if sys.version_info < (3, 12):
+    sys.exit("ocre-image: This needs Python 3.12 or newer, and not {}.{}".format(*sys.version_info))
+
+import tomllib  # noqa: E402
+
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 INDEX = "application/vnd.oci.image.index.v1+json"
 CONFIG = "application/vnd.oci.image.config.v1+json"
@@ -1263,10 +1268,6 @@ def read_options(options):
     options.program, options.arguments = (words[0], words[1:]) if words else (None, [])
     if options.settings is not None:
         options.inputs.append(options.settings)
-        try:
-            import tomllib
-        except ImportError:
-            raise ImageError("--from needs Python 3.11 or newer") from None
         with open(options.settings, "rb") as file:
             try:
                 settings = tomllib.load(file)
