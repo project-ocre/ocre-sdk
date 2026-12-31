@@ -955,14 +955,19 @@ def curve_of(signature):
     return None
 
 
+KEY_PASSWORD = "OCRE_IMAGE_KEY_PASSWORD"
+
+
 def sign_with_openssl(key, data):
     """The hash has to be the one of the curve, or cosign does not accept the signature"""
-    signature = run(["openssl", "dgst", "-sha384", "-sign", key], input=data).stdout
+    # Otherwise, openssl asks for it. It gets the name of the variable, so nobody can see the password in the command.
+    password = ["-passin", "env:" + KEY_PASSWORD] if KEY_PASSWORD in os.environ else []
+    signature = run(["openssl", "dgst", "-sha384", "-sign", key, *password], input=data).stdout
     if curve_of(signature) == "P-521":
-        if sys.stderr.isatty():
+        if sys.stderr.isatty() and not password:
             print("Note: The key is of the type P-521, so openssl has to sign again, with SHA-512. If the key has a "
                   "password, it asks for it again", file=sys.stderr)
-        signature = run(["openssl", "dgst", "-sha512", "-sign", key], input=data).stdout
+        signature = run(["openssl", "dgst", "-sha512", "-sign", key, *password], input=data).stdout
     return signature
 
 

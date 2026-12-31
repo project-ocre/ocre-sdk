@@ -180,6 +180,7 @@ cosign verify --key release.pem --insecure-ignore-tlog=true ghcr.io/user/hello:1
 ```
 
 - **The private key stays private.** `ocre-image` does not read the file. It gives its name to `openssl`, which asks for the password.
+- **To sign many images with one password,** use [`ocre-image sign`](#ocre-image-sign) with the variable [`OCRE_IMAGE_KEY_PASSWORD`](#environment). Otherwise, `openssl` asks for it once for each image.
 - **With a key of the type P-521, `openssl` asks for the password twice.** The type decides which hash the signature needs, SHA-384 or SHA-512. A file with a password does not tell its type, so `ocre-image` first signs as for P-384, and only sees the type in the result.
 - **A key of another type that has the same size,** such as `brainpoolP384r1`, looks the same in the result. `ocre-image` does not notice it, but `cosign` and Ocre refuse its public key.
 - **After each change of the image,** sign it again: the signature is for the digest.
@@ -314,6 +315,7 @@ The messages about the file are the ones of [`ocre-image push`](#if-ocre-image-p
 
 | Variable | What it is |
 |----------|------------|
+| `OCRE_IMAGE_KEY_PASSWORD` | The password of the `--sign-key`, for scripts. Without it, `openssl` asks for it. With several keys, it has to be the password of all of them. For `cosign`, the variable is `COSIGN_PASSWORD` |
 | `SOURCE_DATE_EPOCH` | The time that is written in the image, in seconds since 1970. Without it, this is `1970-01-01`, so that the time does not change the digest |
 | `REGISTRY_AUTH_FILE`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `DOCKER_CONFIG` | Where the [files](#files) with the passwords are, as for Podman and Docker |
 | `http_proxy`, `https_proxy`, `no_proxy` | The proxy for `ocre-image push`. It is never used for `localhost` and the addresses that begin with `127.` |
