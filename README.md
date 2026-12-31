@@ -336,7 +336,8 @@ This is different from other systems:
 - There is no `SIGEV_SIGNAL`, because WASI has no signals that interrupt a program. `timer_create()` fails with `ENOTSUP`, also with `NULL` instead of the `struct sigevent`, which means the same. `alarm()` and `setitimer()` do not exist.
 - One thread calls the functions of all the timers, one after the other. If a function is slow, the others wait, and `timer_getoverrun()` tells how many times were missed. It is one of the [threads](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md) that a container can have. `sigev_notify_attributes` is ignored.
 - Without `OCRE_THREADS`, only `SIGEV_NONE` works: the program asks with `timer_gettime()` how much time is left.
-- There can be 32 timers. The only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+- There can be 32 timers. Each one is an open virtual file, and the thread needs one more. On NuttX and Zephyr, a container can only have `CONFIG_OCRE_VFS_MAX_FILES` of them, which is 16 by default. So there, 15 timers are possible with `SIGEV_THREAD`, or fewer if the program has other virtual files open. The next `timer_create()` fails with `EMFILE`.
+- The only clocks are `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
 
 If the program can wait with `poll()` or `read()`, `timerfd` is simpler, and needs no thread.
 

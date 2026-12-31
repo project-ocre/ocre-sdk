@@ -31,7 +31,8 @@ extern "C"
      * @param event What happens when it expires: SIGEV_NONE or SIGEV_THREAD. The last one needs a program with threads.
      * @param timer Where to store the timer
      * @return 0, or -1 with errno. ENODEV means that the container has no /dev/timerfd. ENOTSUP is for SIGEV_SIGNAL,
-     * which is also the meaning of NULL, and for SIGEV_THREAD without threads.
+     * which is also the meaning of NULL, and for SIGEV_THREAD without threads. EAGAIN means that there are 32 timers
+     * already, and EMFILE that the container has too many open virtual files: each timer is one.
      */
     int timer_create(clockid_t clockid, struct sigevent *__restrict event, timer_t *__restrict timer);
 
