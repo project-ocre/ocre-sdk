@@ -48,10 +48,11 @@ Usage: `ocre-image build -t NAME [-o FILE] [OPTION...] FILE [ARGUMENT...]`
 | `--volume PATH` | A directory where the program [writes](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#volumes) |
 | `--file PATH=FILE` | Another file in the image, which the program can [only read](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#files-of-an-image). If `FILE` is a directory, this is everything in it. A link becomes the file where it leads. A link to another directory is only possible as `FILE` itself, and not inside of it |
 | `--expose PORT` | A port of a server, such as `80` or `53/udp`. It is only information |
-| `--version TEXT`, `--license TEXT`, `--source URL`, `--description TEXT` | Information for the user, in the usual [labels of OCI](https://github.com/opencontainers/image-spec/blob/main/annotations.md). The license is one of the names of SPDX, such as `Apache-2.0` |
+| `--title TEXT`, `--description TEXT`, `--version TEXT`, `--revision TEXT`, `--license TEXT`, `--source URL`, `--documentation URL` | Information for the user, in the usual [labels of OCI](https://github.com/opencontainers/image-spec/blob/main/annotations.md). The revision is the commit of the source code. The license is one of the names of SPDX, such as `Apache-2.0` |
+| `--describe-needs` | Adds what the container needs to the description, in plain words, such as `Needs: a network in /net (To be a server on port 8000).` The text is made from the needs. It is for the web pages of registries, because many of them, such as the one of GitHub, only show the description |
 | `--label NAME=VALUE` | Any other label. The name cannot begin with `org.project-ocre.` |
 | `--compression none`, `--compression gzip` | If the layer is compressed. The default is `none`, because a board needs [more memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#layers) for the other one |
-| `--artifact` | Makes a [Wasm OCI Artifact](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#what-ocre-reads), for other programs that only read this format. It has no settings. So of the ones above, only `-t`, `-o`, `--platform`, `--version`, `--license`, `--source` and `--description` are possible, and the program has no arguments |
+| `--artifact` | Makes a [Wasm OCI Artifact](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/ImageFormat.md#what-ocre-reads), for other programs that only read this format. It has no settings. So of the ones above, only `-t`, `-o`, `--platform`, `--title`, `--description`, `--version`, `--revision`, `--license`, `--source` and `--documentation` are possible, and the program has no arguments |
 | `--from FILE.toml` | Reads the options [from a file](#options-in-a-file) |
 | `--sign-key FILE` | [Signs](#signatures) the image with this private key, of the type ECDSA P-384 or P-521. With several of them, the image gets one signature of each key |
 | `--sign-with PROGRAM` | The program that signs: `openssl`, which is the default, or `cosign`. With `cosign`, `--sign-key` can be everything that it accepts as a key |
@@ -76,7 +77,7 @@ The file of `--from` is in the format TOML. The guide has [an example](https://g
 | `arguments` | A list of texts: each `ARGUMENT` |
 | `need`, `capability`, `platform`, `env`, `volume`, `file`, `expose`, `label` | A list of texts, in the same form as for the option |
 | `sign-key` | A text, or a list of texts for several keys |
-| `artifact` | `true` or `false` |
+| `artifact`, `describe-needs` | `true` or `false` |
 | The long name of any other option, without `--`, such as `tag` or `memory` | A text |
 
 - Paths in it start in the directory of this file, and not in the current one. A `sign-key` with `://` or with `pkcs11:` at the start is an address, and not a path.
@@ -256,7 +257,7 @@ If something is not right, no file is written, and an older one with the same na
 | `With the directories, there are more than 4096 files. This is the limit of Ocre` | Put fewer files into the image, or several of them into one |
 | `--env: 'MODE' is there twice` | Remove one of them. This is the same for `--volume`, `--file`, `--expose` and `--label` |
 | `'org.project-ocre.x' belongs to Ocre. Use --need, --memory, --capability or --runtime` | These options write the labels of Ocre, and check the value |
-| `The format of --artifact has no place for arguments, needs and other settings. Only --version, --license, --source and --description are possible` | Make a normal image, without `--artifact` |
+| `The format of --artifact has no place for arguments, needs and other settings. Only ... are possible` | Make a normal image, without `--artifact` |
 | `The format of --artifact cannot say what a compiled file (AOT) needs` | The same |
 | `'hello.toml': there is no setting 'args'` | Check the [names](#options-in-a-file) |
 | `SOURCE_DATE_EPOCH is not a number of seconds` | Correct this [variable](#environment), or remove it |
