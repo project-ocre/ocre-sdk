@@ -299,7 +299,7 @@ def format_reference(reference):
 def write_files(files):
     """With other names first. So a failure leaves all the old files as they were, and nobody sees a part of a new one.
     A link stays, and its target is replaced."""
-    new, old, replaced = {}, {}, []
+    new, old, replaced, kept = {}, {}, [], {}
     path = None
     try:
         for path, data in files.items():
@@ -319,14 +319,20 @@ def write_files(files):
     except OSError as error:
         # The ones before it do not belong to the others anymore
         for name in replaced:
-            if name in old:
-                os.replace(old[name], name)
-            else:
-                os.remove(name)
-        raise OSError(error.errno, error.strerror, path) from None
+            try:
+                if name in old:
+                    os.replace(old[name], name)
+                else:
+                    os.remove(name)
+            except OSError:
+                # Nothing is lost: the user can still do it
+                if name in old:
+                    kept[name] = old[name]
+        more = "".join(f". The old '{name}' is now '{backup}'" for name, backup in kept.items())
+        raise OSError(error.errno, error.strerror + more, path) from None
     finally:
         for source in (*new.values(), *old.values()):
-            if os.path.exists(source):
+            if source not in kept.values() and os.path.exists(source):
                 os.remove(source)
 
 
@@ -396,7 +402,7 @@ def tar_records(data, for_all):
         if key.startswith(b"GNU.sparse."):
             raise ImageError("The tar file has a sparse file")
         if key in (b"path", b"linkpath", b"size"):
-            if for_all or b"\0" in value or key == b"size" and not re.fullmatch(rb"[0-9]*", value):
+            if for_all or b"\0" in value or key == b"size" and not re.fullmatch(rb"[0-9]{0,20}", value):
                 raise ImageError("The tar file has an extension that is not valid")
             found[key.decode()] = value
         data = data[length:]
