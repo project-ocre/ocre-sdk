@@ -309,7 +309,9 @@ class Signatures(CompatibilityTest):
             self.verify(self.name, key)
 
     def test_sign_files(self):
-        """Also the files of other programs"""
+        """Also the files of other programs. Each one goes to another place, because the signatures of an image stay there
+        if it is pushed again, and the images of Podman and oras are the same."""
+        self.push()
         for number, command in enumerate((
                 f"ocre-image build -t {self.name} -o signed.tar args.wasm",
                 f"podman build --platform wasip1/wasm -t {self.name} . && podman save --format oci-archive -o signed.tar "
@@ -318,10 +320,11 @@ class Signatures(CompatibilityTest):
             with self.subTest(number):
                 box.run(f"rm -rf signed signed.tar; {command}")
                 digest = box.run(f"ocre-image sign {SIGN} signed.tar").strip()
-                box.run(f"ocre-image push signed.tar {self.name}")
-                self.assertEqual(digest, box.run(f"oras resolve --plain-http {self.name}").strip())
+                name = f"{REGISTRY}/test/sign-files-{number}:1"
+                box.run(f"ocre-image push signed.tar {name}")
+                self.assertEqual(digest, box.run(f"oras resolve --plain-http {name}").strip())
                 for key in self.KEYS:
-                    self.assertIn(digest, self.verify(self.name, key))
+                    self.assertIn(digest, self.verify(name, key))
 
     def test_cosign_signs(self):
         """An image that was already in the registry, with one key after the other"""
