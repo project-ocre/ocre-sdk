@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define LOG_FILE      "/log/syslog"
@@ -23,6 +25,9 @@
 // Each connection needs some stack and memory, so there is a limit. The stack in CMakeLists.txt has room for them. The one
 // that waits for clients is one of them
 #define MAX_CONNECTIONS 20
+
+// If somebody does not read what they get, it stays in the memory. With more than this, they miss the next lines
+#define MAX_UNSENT (256 * 1024)
 
 // ===== In-memory ring (last 200 lines) =====
 static char *lines[MAX_LINES];
@@ -39,6 +44,10 @@ static int ws_clients = 0;
 
 // ===== Log =====
 static int log_fd = -1;
+static bool log_finished = true;  // There was nothing more to read
+static struct stat log_seen;      // What the system said about the file the last time
+static char log_tail[64];         // The last bytes that were read, to recognize the file
+static size_t log_tail_size;
 static char linebuf[4096];
 static size_t linelen = 0;
 
@@ -57,7 +66,7 @@ static void store_line(const char *line, size_t len) {
 static void process_new_line(struct mg_mgr *mgr, const char *line, size_t len) {
   store_line(line, len);
 
-  if (mqtt_ready) {
+  if (mqtt_ready && mqtt_conn->send.len < MAX_UNSENT) {
     struct mg_mqtt_opts pub = {0};
     pub.topic = mg_str("demo/syslog/lines");
     pub.message = mg_str_n(line, len);
@@ -65,7 +74,7 @@ static void process_new_line(struct mg_mgr *mgr, const char *line, size_t len) {
   }
 
   for (struct mg_connection *c = mgr->conns; c != NULL; c = c->next) {
-    if (c->is_websocket) mg_ws_send(c, line, len, WEBSOCKET_OP_TEXT);
+    if (c->is_websocket && c->send.len < MAX_UNSENT) mg_ws_send(c, line, len, WEBSOCKET_OP_TEXT);
   }
 }
 
@@ -86,27 +95,33 @@ static off_t find_last_lines(int fd, int keep) {
   return pos;
 }
 
-// Read what is new in the log. The first time, these are the last lines
-static void read_log(struct mg_mgr *mgr) {
-  if (log_fd < 0) {
-    log_fd = open(LOG_FILE, O_RDONLY);
-    if (log_fd < 0) return;
-    lseek(log_fd, find_last_lines(log_fd, MAX_LINES), SEEK_SET);
-    fprintf(stderr, "[LOG] Opened %s\n", LOG_FILE);
-  }
+static void use_log(int fd, off_t position) {
+  if (log_fd >= 0) close(log_fd);
+  log_fd = fd;
+  lseek(fd, position, SEEK_SET);
+}
 
-  // If the file is shorter than before, somebody has written it again from the beginning
-  struct stat st;
-  if (fstat(log_fd, &st) == 0 && st.st_size < lseek(log_fd, 0, SEEK_CUR)) {
-    lseek(log_fd, 0, SEEK_SET);
-    linelen = 0;
+static void keep_tail(const char *buf, size_t len) {
+  if (len > sizeof(log_tail)) {
+    buf += len - sizeof(log_tail);
+    len = sizeof(log_tail);
   }
+  size_t old = sizeof(log_tail) - len;
+  if (old > log_tail_size) old = log_tail_size;
+  memmove(log_tail, log_tail + log_tail_size - old, old);
+  memcpy(log_tail + old, buf, len);
+  log_tail_size = old + len;
+}
 
-  // Not more than 128 KB, so that the connections do not wait for too long
-  for (int count = 0; count < 256; count++) {
+// Read the new lines of the open file. Returns false if there is more: the connections would wait for too long
+static bool read_lines(struct mg_mgr *mgr) {
+  bool finished = false;
+
+  for (int count = 0; count < 64 && !finished; count++) {
     char buf[512];
     ssize_t r = read(log_fd, buf, sizeof(buf));
-    if (r <= 0) break;
+    finished = r <= 0;
+    if (r > 0) keep_tail(buf, (size_t) r);
 
     for (ssize_t i = 0; i < r; i++) {
       if (buf[i] == '\0') continue;  // The lines are strings
@@ -118,6 +133,79 @@ static void read_log(struct mg_mgr *mgr) {
       }
     }
   }
+  return finished;
+}
+
+// On a device, a new file with the same name has the same number as the old one. So only the content can tell if this is
+// still the same log
+static bool is_same_log(int fd, off_t position) {
+  char buf[sizeof(log_tail)];
+  if (log_tail_size == 0) return position == 0;
+  ssize_t r = pread(fd, buf, log_tail_size, position - log_tail_size);
+  return r == (ssize_t) log_tail_size && memcmp(buf, log_tail, log_tail_size) == 0;
+}
+
+static bool is_changed(const struct stat *st) {
+  return st->st_ino != log_seen.st_ino || st->st_size != log_seen.st_size ||
+         st->st_mtim.tv_sec != log_seen.st_mtim.tv_sec || st->st_mtim.tv_nsec != log_seen.st_mtim.tv_nsec;
+}
+
+// The number of the file goes to *st. It can be another file than a moment before
+static int open_log(struct stat *st) {
+  struct stat opened;
+  int fd = open(LOG_FILE, O_RDONLY);
+  if (fd >= 0 && fstat(fd, &opened) != 0) {
+    close(fd);
+    return -1;
+  }
+  if (fd >= 0) st->st_ino = opened.st_ino;
+  return fd;
+}
+
+// Look if there is something new in the log. The first time, these are the last lines
+static void read_log(struct mg_mgr *mgr) {
+  static int looks = 0;
+  struct stat st;
+  int fd = -1;
+
+  if ((log_fd < 0 || log_finished) && stat(LOG_FILE, &st) == 0) {
+    // Not every file system has the time of the last change. So from time to time, look into the file
+    if (log_fd >= 0 && !is_changed(&st) && ++looks < 10) return;
+    looks = 0;
+
+    // With littlefs, a file that is open does not show what others write later, so open it again
+    fd = open_log(&st);
+  }
+
+  if (fd < 0) {
+    // There is more in the open one. Or it was removed or replaced, but the program that writes it still has it open
+    if (log_fd >= 0) log_finished = read_lines(mgr);
+    return;
+  }
+
+  if (log_fd < 0) {
+    fprintf(stderr, "[LOG] Opened %s\n", LOG_FILE);
+    use_log(fd, find_last_lines(fd, MAX_LINES));
+  } else {
+    off_t position = lseek(log_fd, 0, SEEK_CUR);
+    bool is_other = st.st_ino != log_seen.st_ino;
+
+    // First read the old file to its end
+    if (is_other && !read_lines(mgr)) {
+      log_finished = false;
+      close(fd);
+      return;
+    }
+    if (is_other || !is_same_log(fd, position)) {
+      position = 0;
+      linelen = 0;
+      log_tail_size = 0;
+    }
+    use_log(fd, position);
+  }
+
+  log_seen = st;
+  log_finished = read_lines(mgr);
 }
 
 // ===== MQTT =====
@@ -257,10 +345,10 @@ int main(void) {
   fprintf(stderr, "Serving static from %s and log from %s on %s\n", WEB_ROOT, LOG_FILE, addr);
 
   read_log(&mgr);
-  if (log_fd < 0) fprintf(stderr, "[LOG] Waiting for %s\n", LOG_FILE);
+  if (log_fd < 0) fprintf(stderr, "[LOG] Waiting for %s: %s\n", LOG_FILE, strerror(errno));
 
   for (;;) {
-    mg_mgr_poll(&mgr, 100);
+    mg_mgr_poll(&mgr, log_finished ? 100 : 0);
     read_log(&mgr);
   }
 }
