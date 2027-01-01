@@ -23,7 +23,7 @@ For example:
 
 The web page is in `/web`, which is a part of the image. So you do not have to give it.
 
-It runs on Linux, NuttX and Zephyr. It was tested on Linux and in both simulators, but not on a board. It needs more memory than the other samples, because it keeps the last 200 lines, and uses a WebSocket for each browser. The image has 126 KB.
+It runs on Linux, NuttX and Zephyr. It was tested on Linux, in both simulators, and on an ESP32-S3 with NuttX and Zephyr. It needs more memory than the other samples, because it keeps the last 200 lines, and uses a WebSocket for each browser. The image has 126 KB.
 
 ## Run it
 
@@ -52,7 +52,10 @@ Open http://localhost:8000 in a browser. Replace `localhost` with the address of
 |--------|---------------------------|
 | Linux | `localhost`, or `ip address` |
 | NuttX | `ifconfig` on a board. The simulator uses the network of your computer, so it is `localhost` |
-| Zephyr | `net ipv4` on a board. The simulator uses the network of your computer, so it is `localhost` |
+| Zephyr | `net ipv4` on a board. The simulator has [two kinds of network](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/simulator.md#network). With the one of the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md#zephyr), it is `localhost`, and with the other one, `net ipv4` shows it |
+| QEMU | `localhost`, but only if its port is forwarded: [NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/qemu.md#network), [Zephyr](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/qemu.md#network) |
+
+If Ocre runs in Docker, as in the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md), nobody outside can connect, unless you start the container of Docker with the option `-p 8000:8000`.
 
 On a computer with systemd, this adds the real log to the same file, also while the program runs:
 
@@ -61,6 +64,8 @@ sudo journalctl -f -o short-iso >> /tmp/log/syslog
 ```
 
 ### Send the lines to an MQTT server
+
+These steps are for Linux, or for a simulator that uses the network of your computer:
 
 1. Install [Mosquitto](https://mosquitto.org), for example with `sudo apt install mosquitto mosquitto-clients`.
 2. Add this to `/etc/mosquitto/mosquitto.conf`. It has no password, so it only accepts programs of the same computer:
@@ -71,16 +76,26 @@ sudo journalctl -f -o short-iso >> /tmp/log/syslog
    ```
 
 3. Restart it with `sudo service mosquitto restart`.
-4. In the web page, enter the address `127.0.0.1` and the port `1883`. Except for `localhost`, a name does not work, because Mongoose looks it up with UDP, which the library for sockets does not have.
+4. In the web page, enter the address `127.0.0.1` and the port `1883`, and press "Connect". Except for `localhost`, a name does not work, because Mongoose looks it up with UDP, which the library for sockets does not have.
 5. Look at the messages:
 
    ```sh
    mosquitto_sub -t "demo/syslog/lines"
    ```
 
+For a board, write the address of your computer in place of `127.0.0.1`, in the file and in the web page. Then everybody in your network can use this server, so remove the two lines again afterwards.
+
 ## What you see
 
-Add a line to the log in another terminal, and it appears in the page. `/log` has the same as a text:
+Add a line to the log in another terminal, and it appears in the page. A device often has only one terminal. There, run the container in the background, with `-d -n log` in place of `--rm`:
+
+| System | Command that adds a line |
+|--------|--------------------------|
+| Linux | `echo "A new line" >> /tmp/log/syslog` |
+| NuttX | `echo "A new line" >> /data/log/syslog` |
+| Zephyr | `fs write /lfs/log/syslog 48 6f 0a`, which are the bytes of "Ho" |
+
+`/log` has the same as a text:
 
 ```sh
 echo "A new line" >> /tmp/log/syslog
@@ -101,16 +116,17 @@ Serving static from /web and log from /log/syslog on http://0.0.0.0:8000
 [HTTP] GET /log
 ```
 
-Ctrl-C stops the program. **In the simulator of Zephyr, Ctrl-C ends the whole simulator.** There, run it in the background, with `ocre run -d -n log ...`. Then `ocre logs log` shows its output, and `ocre stop log` stops it.
+Ctrl-C stops the program. **In the simulator of Zephyr, Ctrl-C ends the whole simulator.** There, run it in the background too. If it runs in the background, `ocre logs log` shows its output, and `ocre stop log` stops it.
 
 | If this happens | The reason is |
 |-----------------|---------------|
 | `Failed to listen on http://0.0.0.0:8000` | Another program or container of the device already uses port 8000 |
-| `[LOG] Waiting for /log/syslog` | There is no file `syslog` in the directory yet. The program opens it as soon as it is there |
+| `[LOG] Waiting for /log/syslog: No such file or directory` | There is no file `syslog` in the directory yet. The program opens it as soon as it is there |
+| `[LOG] Waiting for /log/syslog: Permission denied` | The user who runs Ocre cannot read the file. This is usual for the real `/var/log/syslog` |
 
 ## How it works
 
-[`main.c`](main.c) looks at the file ten times each second. A new line goes to the browsers, to the MQTT server, and to a list with the last 200 lines. Who opens the page later gets this list first.
+[`main.c`](main.c) looks at the file ten times each second. A new line goes to the browsers, to the MQTT server, and to a list with the last 200 lines. Whoever opens the page later gets this list first. It also finds a new log, for example if a program for log rotation has replaced the file.
 
 The [web page](web/index.html) is a normal file in the image. [`CMakeLists.txt`](CMakeLists.txt) puts it there, and says what the image needs:
 
@@ -127,7 +143,7 @@ WASI, the system of a container, has no `socket()`. The library [`ocre_socket`](
 
 ## Change it
 
-In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with the [tools](../../README.md#build-your-first-sample) installed:
 
 ```sh
 cmake -B build
