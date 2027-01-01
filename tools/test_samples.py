@@ -100,6 +100,14 @@ def find_images():
     return images
 
 
+def find_page(name):
+    """The page of an image: the one in its directory, or for several images together, the next one above it"""
+    directory = re.search(rf"(?m)^ocre_sample\((\S+/{re.escape(name)})\)$", (ROOT / "CMakeLists.txt").read_text())[1]
+    page = next(path / "README.md" for path in (ROOT / directory, *(ROOT / directory).parents)
+                if (path / "README.md").exists())
+    return page.relative_to(ROOT).as_posix()
+
+
 def setUpModule():
     global box  # pylint: disable=global-statement
     name = "ocre-samples-test"
@@ -144,7 +152,7 @@ class Images(unittest.TestCase):
                 self.assertEqual(["wasip1", "wasm"], [config["os"], config["architecture"]])
                 self.assertEqual([f"/{name}.wasm"], config["config"]["Entrypoint"])
                 labels = config["config"]["Labels"]
-                page = labels["org.opencontainers.image.documentation"].split("/", 7)[-1]
+                page = find_page(name)
                 self.assertEqual(options.tag, labels["org.opencontainers.image.version"])
                 # The one of the library Mongoose, if the program has it
                 has_mongoose = (ROOT / page).with_name("mongoose.c").exists()
@@ -153,8 +161,8 @@ class Images(unittest.TestCase):
                 self.assertEqual(SOURCE, labels["org.opencontainers.image.source"])
                 self.assertEqual(name, labels["org.opencontainers.image.title"])
                 self.assertEqual(options.revision, labels.get("org.opencontainers.image.revision"))
-                self.assertRegex(labels["org.opencontainers.image.documentation"],
-                                 f"^{SOURCE}/blob/{options.revision or 'main'}/(samples|testing)/([^/]+/)?README.md$")
+                self.assertEqual(f"{SOURCE}/blob/{options.revision or 'main'}/{page}",
+                                 labels["org.opencontainers.image.documentation"])
                 self.assertIn(name, (ROOT / page).read_text())
                 needs = [value.split(",about=")[0] for label, value in labels.items()
                          if label.startswith("org.project-ocre.need.")]
