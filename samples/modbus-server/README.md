@@ -2,7 +2,7 @@
 
 A device for the protocol Modbus TCP, on port 1502, with 64 holding registers.
 
-It shows how a container can speak a protocol of the industry, which other machines already know. A Modbus client can read the registers (function 3), and change one of them (function 6). They are only numbers in the memory of the program. Use it to test a Modbus client, or as the start for a device with real values. It uses the library [Mongoose](https://github.com/cesanta/mongoose) for the connections.
+It shows how a container can speak a protocol of the industry, which other machines already know. A Modbus client can read the registers (function 3), and change one of them (function 6). They are only numbers in the memory of the program. Use it to test a Modbus client, or as the start for a device with real values. It also shows a server with several clients at the same time, in one thread and with a fixed amount of memory.
 
 ## What it needs
 
@@ -21,7 +21,7 @@ For example:
 
 The example of Ocre also allows connections to others. For this program, `net,listen` is enough.
 
-It runs on Linux, NuttX and Zephyr. A board needs a network. The image has 76 KB.
+It runs on Linux, NuttX and Zephyr. A board needs a network. The image has 39 KB.
 
 ## Run it
 
@@ -71,17 +71,28 @@ Ctrl-C stops the server. **In the simulator of Zephyr, Ctrl-C ends the whole sim
 
 | If this happens | The reason is |
 |-----------------|---------------|
-| `Failed to listen on tcp://0.0.0.0:1502` | Another program or container of the device already uses port 1502 |
+| `Failed to listen on tcp://0.0.0.0:1502: Address in use` | Another program or container of the device already uses port 1502 |
+| `accept: No file descriptors available` | The device has no more connections. On NuttX and Zephyr, this is usually the fifth client. It waits until another one leaves |
+| The server closes a new connection at once | It already has 19 clients |
 | The client says `Illegal data address` | There are only 64 registers |
 | The client says `Illegal function` | The program only knows the functions 3 and 6 |
 
 ## How it works
 
-[`main.c`](main.c) starts the server with `mg_listen()`, and then calls `mg_mgr_poll()` again and again. Mongoose collects what arrives. `handle_received()` waits until a request is complete, because TCP has no messages: a request can arrive in several parts. Then `handle_modbus()` answers it:
+[`main.c`](main.c) starts the server with `socket()`, `bind()` and `listen()`. Then one loop does everything: `poll()` waits until something happens, for the server and for all the clients together.
+
+Each client has a place in the array `clients`, with one buffer for its request and one for its answer. So the program never needs more memory, whatever the clients do:
+
+- **A request is not complete:** TCP has no messages, so a request can arrive in several parts, and several requests can arrive together. `handle_client()` collects the parts, and only calls `handle_modbus()` for a complete request.
+- **A client does not read its answers:** then `send()` only takes a part of an answer, or nothing. The program keeps the rest, and waits with `POLLOUT` until it can send more. In the meantime, it does not read new requests of this client. The others do not notice it.
+- **Somebody sends something else than Modbus:** the connection is closed.
+- **There are too many clients:** number 20 is closed at once. But a small device has fewer connections, and there `accept()` fails before. The client continues to wait then, and `poll()` would report it again and again. So the program does not look at the server for one second, or until something else happens.
+
+`handle_modbus()` has the two functions of Modbus. This is how it changes a register:
 
 ```c
 holding_registers[reg] = value;
-mg_send(c, buf, len); // Echo original request
+set_answer(c, buf, len); // Echo original request
 ```
 
 The usual port of Modbus is 502. This program uses 1502, because on Linux, a normal user cannot use the ports below 1024.
@@ -95,7 +106,7 @@ WASI, the system of a container, has no `socket()`. The library [`ocre_socket`](
         "network:/net=network,listen,about=To be a server on port 1502"
 ```
 
-The same file gives the program a memory of 64 KB, which is the smallest size. [Memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#memory) explains the options.
+The same file gives the program a memory of 64 KB, which is the smallest size. 8 KB of it are the stack. With 19 clients, the program needs 3 KB of stack, and 13 KB for everything else. [Memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#memory) explains the options.
 
 ## Change it
 
@@ -112,11 +123,6 @@ This is for Linux. [Here](../../README.md#on-a-board) is how the file gets to a 
 
 Some ideas:
 
-- **Real values:** write them to `holding_registers` before `mg_mgr_poll()`, for example from a topic, as in [temperature-display](../temperature-display/README.md).
+- **Real values:** open a file that has them, for example a topic, as in [temperature-display](../temperature-display/README.md). Add it to the files of `poll()`, and write what you read to `holding_registers`.
+- **Clients that do nothing:** a client can keep its connection without using it, and then nobody else can have it. Remember the time of the last request of each client, give `poll()` a time limit, and close the connection of a client that is silent for too long.
 - **Another port:** change `MODBUS_TCP_PORT` in `main.c`, and the text and `--expose` in `CMakeLists.txt`.
-
-## License
-
-This program has the license [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt), and not Apache-2.0 as [most of this repository](../../README.md#license), because Mongoose has it. The image has the text in the file `/LICENSE`.
-
-You can use and change the program. But if you give it to somebody else, also in a product, you have to give them its source code with the same license. Mongoose can also be [bought](https://www.mongoose.ws/licensing/) with another license. For your own server without Mongoose, start with [echo-server](../echo-server/README.md).
