@@ -36,7 +36,7 @@ NEEDS = {
     "filesystem": ["capability=filesystem"],
     "filesystem-full": ["capability=filesystem"],
     "log_mirror_forwarder": ["/log=directory,ro", "/net=network,connect,listen"],
-    "modbus-client": ["/net=network,listen"],
+    "modbus-server": ["/net=network,listen"],
     "ocre_api": ["/dev/bus=topics", "/dev/gpio/2/13/edge=topic,ro", "/dev/gpio/2/13/value=file,ro",
                  "/dev/gpio/led0/value=file", "/dev/timerfd=timerfd"],
     "ocre_api_led": ["/dev/gpio/led0=pin,out,optional", "/dev/timerfd=timerfd"],
@@ -63,7 +63,7 @@ VOLUMES = {"shared-filesystem-writer": ["/shared"]}
 PORTS = {
     "echo-server": ["8000/tcp"],
     "log_mirror_forwarder": ["8000/tcp"],
-    "modbus-client": ["1502/tcp"],
+    "modbus-server": ["1502/tcp"],
     "webserver": ["8000/tcp"],
     "webserver-complex": ["8000/tcp"],
 }
