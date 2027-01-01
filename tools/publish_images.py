@@ -8,10 +8,12 @@
 
 Only the owner of the keys uses it. For your own images, use "ocre-image build --sign-key" or "ocre-image sign".
 
-.github/workflows/images.yml builds the images, but it has no keys. So it only publishes them with the tag "unsigned", or
-"X.Y.Z-unsigned" for a release. This program gets the same files from the workflow, and checks that GitHub has built them
-from main, or from the tag of the release. Then it signs them, and moves the tags: "edge", or "X.Y.Z", "X.Y" and "latest"
-for a release. They never have an image without the signatures.
+.github/workflows/images.yml builds the images, but it has no keys. So it only publishes them with the tag "main", for the
+newest image of the branch main, or "X.Y.Z-candidate", for a release. This program gets the same files from the workflow,
+and checks that GitHub has built them from main, or from the tag of the release. Then it signs them, and moves the tags
+for the users: "edge", or "X.Y.Z", "X.Y" and "latest" for a release. They never have an image without the signatures.
+
+The signatures are stored next to the image, which stays the same. So "main" and "edge" can be the same signed image.
 
 If it stops in the middle, run it again.
 """
@@ -166,8 +168,8 @@ def sign(images, private_keys, public_keys):
              *(image.path for image in images), env=ask_password(private, public))
 
 
-def push(image, tag):
-    need(f"{image.name}:{tag} is not published. {LOGIN}", sys.executable, OCRE_IMAGE, "push", image.path, f"{image.name}:{tag}")
+def push(image, name):
+    need(f"{name} is not published. {LOGIN}", sys.executable, OCRE_IMAGE, "push", image.path, name)
 
 
 def publish(version, keys, directory):
@@ -194,9 +196,9 @@ def publish(version, keys, directory):
     new = [image for image in images if not signed[image]]
     if new:
         sign(new, private_keys, public_keys)
-    # First only the signatures, because the image is already there
-    unsigned = f"{version}-unsigned" if version else "unsigned"
-    for_all(lambda image: push(image, unsigned), new)
+    # First only the signatures, because the image is already there. This uses the digest and no tag: the workflow could
+    # have published a newer image as "main" in the meantime.
+    for_all(lambda image: push(image, str(image)), new)
     for image, result in for_all(lambda image: is_signed(image, public_keys), images).items():
         if not result:
             sys.exit(f"{image} does not have a valid signature of each key. Its tags have not changed")
@@ -205,7 +207,8 @@ def publish(version, keys, directory):
         sys.exit("Other images were published in the meantime. These ones are signed, but have no new tags. Run it again")
     # "latest" is the last one, and only changes when all the images of the version are there
     for position in range(3):
-        for_all(lambda image: position < len(tags[image]) and push(image, tags[image][position]), images)
+        for_all(lambda image: position < len(tags[image]) and push(image, f"{image.name}:{tags[image][position]}"),
+                images)
     print(f"Published {len(images)} images, with the signatures of both keys")
 
 

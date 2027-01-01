@@ -84,11 +84,22 @@ CMake looks for the compiler, the [WASI SDK](https://github.com/WebAssembly/wasi
 
 ### Images without a build
 
-The images are also in a registry. The tag `edge` has the newest ones of the main branch, with [signatures](docs/ocre-image.md#signatures). So this needs nothing from this repository:
+The images are also in a registry. The tag `edge` has the newest ones of the main branch with [signatures](docs/ocre-image.md#signatures). So this needs nothing from this repository:
 
 ```sh
 ocre run --rm ghcr.io/project-ocre/samples/hello-world:edge
 ```
+
+The registry has these tags:
+
+| Tag | Image |
+|-----|-------|
+| `edge` | The newest one of the main branch that is signed |
+| `X.Y.Z`, `X.Y`, `latest` | The ones of a release. They are always signed |
+| `main` | The newest one that CI has built from the main branch |
+| `X.Y.Z-candidate` | The one that CI has built for a release |
+
+CI has no keys, so `main` and `X.Y.Z-candidate` are not signed at first. The owner of the keys signs them later, and then moves the other tags. The signatures are stored next to the image, which stays the same. So `main` and `edge` can be the same signed image.
 
 ## OCI images
 
