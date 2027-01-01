@@ -461,7 +461,7 @@ This is different from before:
 
 ## Contributing
 
-Do you want to add a sample? Create a directory in `samples` with the program, a `CMakeLists.txt` that makes the image, and a `README.md`. Add it to the `CMakeLists.txt` and the table of the samples in the root, and open a pull request.
+Do you want to add a sample? Create a directory in `samples` with the program, a `CMakeLists.txt` that makes the image, and a `README.md`. Add it to the `CMakeLists.txt` and the table of the samples in the root, and open a pull request. The `README.md` is also a page of the website of Ocre, which [needs a small file for it](https://github.com/project-ocre/ocre-runtime/blob/main/docs/contributing/RenderDocs.md#samples). So only use links in Markdown, and no links to directories.
 
 ## License
 
