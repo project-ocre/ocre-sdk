@@ -41,7 +41,10 @@ Then open http://localhost:8000 in a browser. Replace `localhost` with the addre
 |--------|---------------------------|
 | Linux | `localhost`, or `ip address` |
 | NuttX | `ifconfig` on a board. The simulator uses the network of your computer, so it is `localhost` |
-| Zephyr | `net ipv4` on a board. The simulator uses the network of your computer, so it is `localhost` |
+| Zephyr | `net ipv4` on a board. The simulator has [two kinds of network](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/simulator.md#network). With the one of the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md#zephyr), it is `localhost`, and with the other one, `net ipv4` shows it |
+| QEMU | `localhost`, but only if its port is forwarded: [NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/qemu.md#network), [Zephyr](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/qemu.md#network) |
+
+If Ocre runs in Docker, as in the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md), nobody outside can connect, unless you start the container of Docker with the option `-p 8000:8000`.
 
 ## What you see
 
@@ -99,7 +102,7 @@ The same file gives the program a memory of 64 KB, which is the smallest size. [
 
 ## Change it
 
-In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with the [tools](../../README.md#build-your-first-sample) installed:
 
 ```sh
 cmake -B build
@@ -112,7 +115,7 @@ This is for Linux. [Here](../../README.md#on-a-board) is how the file gets to a 
 
 Some ideas:
 
-- **Larger pages:** remove the line `#define EMBEDDED_MODE` in `main.c`. Then the pages have more colors and buttons, the main page shows the new time by itself, and there is also `/api/status`. The image has 102 KB.
+- **Larger pages:** remove the line `#define EMBEDDED_MODE` in `main.c`. Then the pages have more colors and buttons, the main page shows the new time by itself, and there is also `/api/status`. The addresses `/increment` and `/reset` are gone: the buttons send a `POST` to `/api/counter`, and each visit of the main page also adds 1. The image has 102 KB.
 - **Another port:** change `HTTP_PORT` in `main.c`, and the text and `--expose` in `CMakeLists.txt`.
 
 ## License

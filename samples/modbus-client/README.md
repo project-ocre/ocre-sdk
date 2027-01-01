@@ -46,7 +46,10 @@ mbpoll -m tcp -p 1502 -a 1 -r 1 -t 4 -1 localhost
 |--------|---------------------------|
 | Linux | `localhost`, or `ip address` |
 | NuttX | `ifconfig` on a board. The simulator uses the network of your computer, so it is `localhost` |
-| Zephyr | `net ipv4` on a board. The simulator uses the network of your computer, so it is `localhost` |
+| Zephyr | `net ipv4` on a board. The simulator has [two kinds of network](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/simulator.md#network). With the one of the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md#zephyr), it is `localhost`, and with the other one, `net ipv4` shows it |
+| QEMU | `localhost`, but only if its port is forwarded: [NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/qemu.md#network), [Zephyr](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/qemu.md#network) |
+
+If Ocre runs in Docker, as in the [Quick start](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/QuickStart.md), nobody outside can connect, unless you start the container of Docker with the option `-p 1502:1502`.
 
 ## What you see
 
@@ -96,7 +99,7 @@ The same file gives the program a memory of 64 KB, which is the smallest size. [
 
 ## Change it
 
-In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with the [tools](../../README.md#build-your-first-sample) installed:
 
 ```sh
 cmake -B build
