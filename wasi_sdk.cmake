@@ -13,8 +13,14 @@ if(DEFINED CACHE{WASI_SDK_PATH})
 endif()
 
 function(use_wasi_sdk_of_environment)
+    # When the build configures again, the current directory is another one. So keep what was found the first time.
+    if("$ENV{WASI_SDK_PATH}" STREQUAL "${OCRE_WASI_SDK_NAME}" AND EXISTS "${OCRE_WASI_SDK}/share/cmake/wasi-sdk.cmake")
+        set(WASI_SDK_PATH ${OCRE_WASI_SDK} PARENT_SCOPE)
+        return()
+    endif()
+
     # PWD is the directory of the shell. Another program can start CMake in a directory of its own, and then only the real
-    # one is right. But when the build configures again, the real one is the build directory.
+    # one is right. But a build can also start it for a part of the build, in the directory of this part.
     execute_process(COMMAND pwd OUTPUT_VARIABLE current OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     get_filename_component(path "$ENV{WASI_SDK_PATH}" ABSOLUTE BASE_DIR "${current}")
 
@@ -22,6 +28,8 @@ function(use_wasi_sdk_of_environment)
         get_filename_component(path "$ENV{WASI_SDK_PATH}" ABSOLUTE BASE_DIR "$ENV{PWD}")
     endif()
 
+    set(OCRE_WASI_SDK_NAME "$ENV{WASI_SDK_PATH}" CACHE INTERNAL "The value of WASI_SDK_PATH in the environment")
+    set(OCRE_WASI_SDK ${path} CACHE INTERNAL "The directory that was found for this value")
     set(WASI_SDK_PATH ${path} PARENT_SCOPE)
 endfunction()
 
