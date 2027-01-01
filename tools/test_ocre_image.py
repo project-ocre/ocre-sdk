@@ -2221,7 +2221,7 @@ grep -q "${5#*@}" "$HOME/signed"
             (programs / name).chmod(0o755)
         self.environment["PATH"] = f"{programs}:{self.environment['PATH']}"
         self.write("runs", json.dumps([{"databaseId": 7, "headSha": self.COMMIT}]).encode())
-        self.write("tags", b'{"Tags": ["edge", "unsigned"]}')
+        self.write("tags", b'{"Tags": ["edge", "main"]}')
         self.write("config", b'{"config": {}}')
         for name in ("log", "foreign", "signed", "digest"):
             self.write(name, b"")
@@ -2245,8 +2245,8 @@ grep -q "${5#*@}" "$HOME/signed"
         passwords = list(passwords)
         pushed = self.program.push
 
-        def push(image, tag):
-            pushed(image, tag)
+        def push(image, name):
+            pushed(image, name)
             # What cosign finds from now on
             with open(self.directory / "signed", "a", encoding="utf-8") as file:
                 file.write(image.digest + "\n")
@@ -2266,11 +2266,16 @@ grep -q "${5#*@}" "$HOME/signed"
         self.assertNotIn("secret-", output.getvalue() + (self.directory / "log").read_text())
         return output.getvalue(), error
 
+    def uploads(self, name):
+        """The tags, and "digest" for the image without a tag, and "signature", with the order of the uploads"""
+        names = [path.rpartition("/")[2] for method, path, *_ in self.registry.requests
+                 if method == "PUT" and path.startswith(f"/v2/a/{name}/manifests/")]
+        return ["digest" if item == self.digests[name] else "signature" if item.startswith("sha256:") else item
+                for item in names]
+
     def tags(self, name):
-        """In the registry, with the order of the uploads"""
-        tags = [path.rpartition("/")[2] for method, path, *_ in self.registry.requests
-                if method == "PUT" and path.startswith(f"/v2/a/{name}/manifests/")]
-        return [tag for tag in tags if not tag.startswith("sha256:")]
+        """The ones that were uploaded, with their order"""
+        return [item for item in self.uploads(name) if item not in ("digest", "signature")]
 
     def signatures(self, name):
         found = [json.loads(data) for path, data in self.registry.manifests.items() if path.startswith("sha256:")]
@@ -2285,8 +2290,8 @@ grep -q "${5#*@}" "$HOME/signed"
         self.assertIn(f"/compare/{'d' * 40}...{self.COMMIT}", output)
         self.assertIn("Published 2 images", output)
         for name, digest in self.digests.items():
-            # The users only get it after the signatures
-            self.assertEqual(self.tags(name), ["unsigned", "edge"])
+            # The users only get it after the signatures. The tag "main" belongs to the workflow.
+            self.assertEqual(self.uploads(name), ["digest", "signature", "signature", "edge", "signature", "signature"])
             self.assertEqual(len(self.signatures(name)), 2)
             tagged = self.registry.manifests[f"a/{name}:edge"]
             self.assertEqual("sha256:" + hashlib.sha256(tagged).hexdigest(), digest)
@@ -2308,15 +2313,15 @@ grep -q "${5#*@}" "$HOME/signed"
         self.make_images("1.2.3")
         for tags, expected in (
                 ([], ["1.2.3", "1.2", "latest"]), (["1.2.2", "1.1.9", "0.10.0"], ["1.2.3", "1.2", "latest"]),
-                (["1.2.10"], ["1.2.3"]), (["1.10.0", "1.2.2"], ["1.2.3", "1.2"]), (["2.0.0-unsigned", "2.0"], ["1.2.3", "1.2",
-                                                                                                         "latest"])):
+                (["1.2.10"], ["1.2.3"]), (["1.10.0", "1.2.2"], ["1.2.3", "1.2"]),
+                (["2.0.0-candidate", "2.0", "main"], ["1.2.3", "1.2", "latest"])):
             with self.subTest(tags=tags):
                 self.registry.requests.clear()
                 self.write("signed", b"")
                 self.write("tags", json.dumps({"Tags": tags}).encode())
                 output, error = self.publish("1.2.3")
                 self.assertIsNone(error, output)
-                self.assertEqual(self.tags("one"), ["1.2.3-unsigned", *expected])
+                self.assertEqual(self.tags("one"), expected)
         log = (self.directory / "log").read_text()
         self.assertIn("--branch v1.2.3 ", log)
         self.assertIn("--source-ref refs/tags/v1.2.3 ", log)
@@ -2371,12 +2376,12 @@ grep -q "${5#*@}" "$HOME/signed"
                     return ask(*keys)
                 with unittest.mock.patch.object(self.program, "ask_password", wait):
                     self.assertIn("Other images were published in the meantime", self.publish(*arguments)[1])
-                self.assertEqual(self.tags("one"), ["-".join([*arguments, "unsigned"])])
+                self.assertEqual(self.uploads("one"), ["digest", "signature", "signature"])
 
     def test_signature_does_not_arrive(self):
         self.program.is_signed = lambda *_: False
         self.assertIn("Its tags have not changed", self.publish()[1])
-        self.assertEqual(self.tags("one"), ["unsigned"])
+        self.assertEqual(self.tags("one"), [])
 
 
 class Container(unittest.TestCase):

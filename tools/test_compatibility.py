@@ -358,15 +358,17 @@ class Signatures(CompatibilityTest):
         """What .github/workflows/images.yml and tools/publish_images.py do: the image is in the registry before its
         signatures, and the tag for the users comes last"""
         name = f"{OLD_REGISTRY}/test/ours"
-        box.run(f"ocre-image build -t {name}:edge -o ours.tar args.wasm && ocre-image push ours.tar {name}:unsigned")
-        self.refuses(self.NONE, f"{name}:unsigned", self.KEYS[0])
+        box.run(f"ocre-image build -t {name}:edge -o ours.tar args.wasm && ocre-image push ours.tar {name}:main")
+        self.refuses(self.NONE, f"{name}:main", self.KEYS[0])
         for number, key in enumerate(("key.pem", "key-521.pem")):
             box.run(f"openssl pkey -in {key} -aes256 -passout pass:secret{number} -out ours-{number}.key")
             box.run(f"OCRE_IMAGE_KEY_PASSWORD=secret{number} ocre-image sign --sign-key ours-{number}.key ours.tar")
-        digest = box.run(f"ocre-image push ours.tar {name}:unsigned").strip().partition("@")[2]
+        # Only with the digest. The tag "main" stays as it is, and then also leads to the signatures.
+        digest = box.run(f"oras resolve --plain-http {name}:main").strip()
+        box.run(f"ocre-image push ours.tar {name}@{digest}")
         self.assertIn(digest, box.run(f"ocre-image push ours.tar {name}:edge"))
         for key in self.KEYS:
-            for tag in ("unsigned", "edge"):
+            for tag in ("main", "edge"):
                 self.assertIn(digest, self.verify(f"{name}:{tag}", key))
 
 

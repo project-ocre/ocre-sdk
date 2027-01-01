@@ -7,12 +7,13 @@
 #
 # Only a push to this repository also publishes them, to ghcr.io/project-ocre/samples and ghcr.io/project-ocre/testing:
 #
-#   main        with the tag "unsigned"
-#   tag vX.Y.Z  as a release, with the tag "X.Y.Z-unsigned". The tag in git has to be signed, and its commit has to be in
-#               main. Without this, nothing is published
+#   main        with the tag "main", which is the newest image that was built here from the branch main
+#   tag vX.Y.Z  as a release, with the tag "X.Y.Z-candidate". The tag in git has to be signed, and its commit has to be
+#               in main. Without this, nothing is published
 #
-# The keys to sign the images are not in GitHub. Their owner uses tools/publish_images.py to sign what is published here,
-# and only this changes the tags for the users: "edge", "X.Y.Z", "X.Y" and "latest".
+# The keys to sign the images are not in GitHub, so a new image has no signature. The owner of the keys signs it later
+# with tools/publish_images.py, and only this changes the tags for the users: "edge", "X.Y.Z", "X.Y" and "latest". The
+# signatures are stored next to the image, which stays the same. So "main" and "edge" can be the same signed image.
 
 name: Images
 
@@ -129,7 +130,7 @@ jobs:
       - name: Push
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_type == 'tag' && format('{0}-unsigned', needs.build.outputs.tag) || 'unsigned' }}
+          TAG: ${{ github.ref_type == 'tag' && format('{0}-candidate', needs.build.outputs.tag) || 'main' }}
         run: |
           push() {
             for seconds in 5 20 60 0; do
