@@ -1,32 +1,59 @@
 # webserver-complex
 
-A web server on port 8000 with several pages, buttons, a WebSocket and a small API, with the library [Mongoose](https://github.com/cesanta/mongoose). [webserver](../webserver/README.md) is simpler.
+A web server on port 8000 with several pages, buttons, a WebSocket and a small API.
 
-It uses the library for [sockets](../../README.md#sockets), which needs this [virtual file](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md):
+It shows how a container can be the user interface of a device: pages for a browser, and an API for other programs. Use it as the start for a page with settings or values. It uses the library [Mongoose](https://github.com/cesanta/mongoose). [webserver](../webserver/README.md) is simpler.
 
-| File | Driver | What it is |
-|------|--------|------------|
-| `/net` | [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) with `listen` | A directory with the network. The container can be a server, and nothing else |
+## What it needs
 
-## Build
+| Need | File | Why |
+|------|------|-----|
+| `network`, required | `/net`, with the driver [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) and its option `listen` | To be a server on port 8000 |
 
-In the root of the repository:
+A container has no network until you give it one. So without this file, Ocre does not create the container, and says what is missing:
 
-```sh
-cmake -B build
-cmake --build build --target webserver-complex
-ocre load -t webserver-complex build/images/webserver-complex.tar
+```
+Failed to create container: The image needs more than what was given.
+  network   /net   network,listen   To be a server on port 8000
+For example:
+  ocre run -D /net=net ghcr.io/project-ocre/samples/webserver-complex:edge
 ```
 
-## Run
+The example of Ocre also allows connections to others. For this program, `net,listen` is enough.
 
-This is the same on Linux and on a [board](../../README.md#on-a-board) with a network:
+It runs on Linux, NuttX and Zephyr. A board needs a network. The image has 97 KB.
+
+## Run it
+
+The command is the same on all the systems:
 
 ```sh
-ocre run --rm -D /net=net,listen webserver-complex
+ocre run --rm -D /net=net,listen ghcr.io/project-ocre/samples/webserver-complex:edge
 ```
 
-Then open http://localhost:8000 in a browser. The API also works in another terminal:
+- `-D /net=net,listen` gives the container the network, but only to be a server. It cannot connect to anything. With `listen=8000` instead of `listen`, it can only use this port.
+- `--rm` removes the container when it ends.
+- If a board cannot download from a registry, [load the image from a file](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#to-a-device).
+
+Then open http://localhost:8000 in a browser. Replace `localhost` with the address of the device:
+
+| System | The address of the device |
+|--------|---------------------------|
+| Linux | `localhost`, or `ip address` |
+| NuttX | `ifconfig` on a board. The simulator uses the network of your computer, so it is `localhost` |
+| Zephyr | `net ipv4` on a board. The simulator uses the network of your computer, so it is `localhost` |
+
+## What you see
+
+| Path | What it does |
+|------|--------------|
+| `/` | The main page, with the counter and the buttons |
+| `/status` | How long the program runs, and the counter |
+| `/websocket` | A page that sends a text over a WebSocket, and shows the answer, which is the same text |
+| `/increment`, `/reset` | Change the counter, and lead back to the main page. The buttons use them |
+| `/api/counter` | The counter as JSON, for other programs |
+
+The API also works in another terminal:
 
 ```sh
 curl http://localhost:8000/increment
@@ -37,7 +64,56 @@ curl http://localhost:8000/api/counter
 {"counter": 1, "uptime": 5}
 ```
 
-On a board, replace `localhost` with its address. `net iface` shows it on Zephyr, and `ifconfig` on NuttX. Ctrl-C stops the server.
+`uptime` is the time since the start of the program, in seconds.
+
+In the terminal of the container, there is a list of the addresses. `<IP>` is the address of the device. On a board that does not know the date, the line `Started` has a wrong one, such as 1970.
+
+Ctrl-C stops the server. **In the simulator of Zephyr, Ctrl-C ends the whole simulator.** There, run it in the background, with `ocre run -d -n web ...`. Then `ocre logs web` shows its output, and `ocre stop web` stops it.
+
+| If this happens | The reason is |
+|-----------------|---------------|
+| `Failed to listen on http://0.0.0.0:8000` | Another program or container of the device already uses port 8000 |
+
+## How it works
+
+[`main.c`](main.c) starts the server with `mg_http_listen()`, and then calls `mg_mgr_poll()` again and again. Mongoose calls the function `fn()` for each request. It compares the path, and writes the page or the answer:
+
+```c
+} else if (mg_match(hm->uri, mg_str("/ws"), NULL)) {
+  // Simple WebSocket upgrade for embedded
+  mg_ws_upgrade(c, hm, NULL);
+```
+
+After this, the connection is a WebSocket, and `fn()` gets each message with `MG_EV_WS_MSG`.
+
+WASI, the system of a container, has no `socket()`. The library [`ocre_socket`](../../README.md#sockets) adds these functions, on top of the files in `/net`.
+
+[`CMakeLists.txt`](CMakeLists.txt) says what the image needs. This is why Ocre can check it before the program runs:
+
+```cmake
+    NEEDS
+        "network:/net=network,listen,about=To be a server on port 8000"
+```
+
+The same file gives the program a memory of 64 KB, which is the smallest size. [Memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#memory) explains the options.
+
+## Change it
+
+In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+
+```sh
+cmake -B build
+cmake --build build --target webserver-complex
+ocre load -t webserver-complex build/images/webserver-complex.tar
+ocre run --rm -D /net=net,listen webserver-complex
+```
+
+This is for Linux. [Here](../../README.md#on-a-board) is how the file gets to a board.
+
+Some ideas:
+
+- **Larger pages:** remove the line `#define EMBEDDED_MODE` in `main.c`. Then the pages have more colors and buttons, the main page shows the new time by itself, and there is also `/api/status`. The image has 102 KB.
+- **Another port:** change `HTTP_PORT` in `main.c`, and the text and `--expose` in `CMakeLists.txt`.
 
 ## License
 
