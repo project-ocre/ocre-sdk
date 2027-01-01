@@ -24,6 +24,7 @@ It runs on Linux, NuttX and Zephyr. The image has 32 KB. There has to be a butto
 | Where | Is there a button? |
 |-------|--------------------|
 | ESP32-S3-DevKitC-1 and Pimoroni Pico Plus 2 W, with NuttX or Zephyr | Yes, the BOOT button. Its name is `sw0` |
+| B-U585I-IOT02A, with Zephyr | Yes, the user button. Its name is `sw0` |
 | Simulator of NuttX | Yes, `sw0` is connected to the LED `led0` |
 | Simulator of Zephyr | No. There is no name `sw0`, and nothing changes the level of an input |
 | Linux | Only on a computer with pins, such as a Raspberry Pi, with your own button |

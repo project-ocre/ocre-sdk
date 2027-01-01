@@ -39,6 +39,7 @@ ocre run --rm -D /dev/led=gpio,name=led0,out -D /dev/tick=timer,every=500 ghcr.i
 |-------|----------------|
 | Pimoroni Pico Plus 2 W | The LED of the board. It is on a pin of the Wi-Fi chip, so the first start needs a moment longer on NuttX if the Wi-Fi was not on. The board does not need a network |
 | ESP32-S3-DevKitC-1 | The LED with colors, which is a strip with one LED. The firmware of Ocre makes it look like a pin, on NuttX and on Zephyr. It is white, and not very bright |
+| B-U585I-IOT02A, only with Zephyr | The green LED. The red one is `led1` |
 | Simulators of NuttX and Zephyr | There is a pin `led0`, but nobody can see it. The output below shows that it works |
 
 If the LED of the ESP32-S3-DevKitC-1 stays dark, you possibly have the version 1.0 of the board, where it is on another pin. The pages for [NuttX](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/nuttx/esp32s3_devkitc.md#led-and-button) and [Zephyr](https://github.com/project-ocre/ocre-runtime/blob/main/docs/building/boards/zephyr/esp32s3_devkitc.md#led) say how to build the firmware for it.
