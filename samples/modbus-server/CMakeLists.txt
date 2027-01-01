@@ -4,25 +4,25 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../ocre.cmake)
 
 add_subdirectory(../../ocre-sdk ocre-sdk)
 
-project(modbus-client)
+project(modbus-server)
 
 set(CMAKE_BUILD_TYPE Release)
 
-add_executable(modbus-client.wasm main.c mongoose.c)
+add_executable(modbus-server.wasm main.c mongoose.c)
 
-target_compile_options(modbus-client.wasm
+target_compile_options(modbus-server.wasm
     PRIVATE
     -Os -Wno-unknown-attributes
 )
 
-target_link_options(modbus-client.wasm
+target_link_options(modbus-server.wasm
     PRIVATE
     -z stack-size=16384
     -Wl,--initial-memory=65536  # Minimum size of linear memory
     -Wl,--max-memory=65536      # Maximum size of linear memory
 )
 
-target_link_libraries(modbus-client.wasm
+target_link_libraries(modbus-server.wasm
     ocre_socket
 )
 
@@ -31,7 +31,7 @@ set(OCRE_IMAGE_LICENSE GPL-2.0-only)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../sample_images.cmake)
 
-ocre_image(TARGET modbus-client.wasm NAME ${OCRE_SAMPLES}/modbus-client:${OCRE_IMAGE_TAG}
+ocre_image(TARGET modbus-server.wasm NAME ${OCRE_SAMPLES}/modbus-server:${OCRE_IMAGE_TAG}
     NEEDS
         "network:/net=network,listen,about=To be a server on port 1502"
     OPTIONS ${OCRE_IMAGE_OPTIONS}

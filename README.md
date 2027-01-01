@@ -60,10 +60,10 @@ Each sample has a page with its commands, and with what you see. The name of the
 | [shared-filesystem](samples/shared-filesystem/README.md): `shared-filesystem-writer`, `shared-filesystem-reader` | Two containers that share a volume | Nothing |
 | [echo-server](samples/echo-server/README.md) | A TCP server with the functions for sockets | A network |
 | [webserver](samples/webserver/README.md), [webserver-complex](samples/webserver-complex/README.md) | Web servers with the library Mongoose | A network |
-| [modbus-client](samples/modbus-client/README.md) | A device for Modbus TCP | A network |
+| [modbus-server](samples/modbus-server/README.md) | A device for Modbus TCP | A network |
 | [log_mirror_forwarder](samples/log_mirror_forwarder/README.md) | A log in a web page, a file in the image, and MQTT | A network |
 
-The samples `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder` contain the library Mongoose, so they have the [license](#license) GPL-2.0-only.
+The samples `webserver`, `webserver-complex`, `modbus-server` and `log_mirror_forwarder` contain the library Mongoose, so they have the [license](#license) GPL-2.0-only.
 
 There are no samples for a single board. The command that creates the container says which pin it gets, so the same image works on every board.
 
@@ -468,7 +468,7 @@ Do you want to add a sample? Create a directory in `samples` with the program, a
 | What | License |
 |------|---------|
 | The library in [`ocre-sdk`](ocre-sdk), which becomes a part of your program | [Apache-2.0 WITH LLVM-exception](ocre-sdk/LICENSE) |
-| The four samples with the library [Mongoose](https://github.com/cesanta/mongoose): `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder` | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) |
+| The four samples with the library [Mongoose](https://github.com/cesanta/mongoose): `webserver`, `webserver-complex`, `modbus-server` and `log_mirror_forwarder` | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) |
 | Everything else, such as the other samples and `ocre-image` | [Apache-2.0](LICENSE) |
 
 Your own program can have any license, also a commercial one or the GPL. With the exception, you do not have to give the license of the library to the people who get your compiled program.

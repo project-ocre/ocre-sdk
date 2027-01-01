@@ -1,6 +1,6 @@
-# modbus-client
+# modbus-server
 
-A device for the protocol Modbus TCP, on port 1502, with 64 holding registers. In spite of its name, this sample is the server.
+A device for the protocol Modbus TCP, on port 1502, with 64 holding registers.
 
 It shows how a container can speak a protocol of the industry, which other machines already know. A Modbus client can read the registers (function 3), and change one of them (function 6). They are only numbers in the memory of the program. Use it to test a Modbus client, or as the start for a device with real values. It uses the library [Mongoose](https://github.com/cesanta/mongoose) for the connections.
 
@@ -16,7 +16,7 @@ A container has no network until you give it one. So without this file, Ocre doe
 Failed to create container: The image needs more than what was given.
   network   /net   network,listen   To be a server on port 1502
 For example:
-  ocre run -D /net=net ghcr.io/project-ocre/samples/modbus-client:edge
+  ocre run -D /net=net ghcr.io/project-ocre/samples/modbus-server:edge
 ```
 
 The example of Ocre also allows connections to others. For this program, `net,listen` is enough.
@@ -28,7 +28,7 @@ It runs on Linux, NuttX and Zephyr. A board needs a network. The image has 76 KB
 The command is the same on all the systems:
 
 ```sh
-ocre run --rm -D /net=net,listen ghcr.io/project-ocre/samples/modbus-client:edge
+ocre run --rm -D /net=net,listen ghcr.io/project-ocre/samples/modbus-server:edge
 ```
 
 - `-D /net=net,listen` gives the container the network, but only to be a server. It cannot connect to anything. With `listen=1502` instead of `listen`, it can only use this port.
@@ -103,9 +103,9 @@ In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with 
 
 ```sh
 cmake -B build
-cmake --build build --target modbus-client
-ocre load -t modbus-client build/images/modbus-client.tar
-ocre run --rm -D /net=net,listen modbus-client
+cmake --build build --target modbus-server
+ocre load -t modbus-server build/images/modbus-server.tar
+ocre run --rm -D /net=net,listen modbus-server
 ```
 
 This is for Linux. [Here](../../README.md#on-a-board) is how the file gets to a board.
