@@ -1,42 +1,110 @@
 # webserver
 
-A small web server on port 8000, with the library [Mongoose](https://github.com/cesanta/mongoose). It has one page, which counts how many times it was opened.
+A small web server on port 8000, with one page. The page counts how many times it was opened.
 
-It uses the library for [sockets](../../README.md#sockets), which needs this [virtual file](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/README.md):
+It shows how a program with a large library runs in a container. The library is [Mongoose](https://github.com/cesanta/mongoose), which was written for other systems, and uses the usual functions for sockets. Use it to test if a browser can reach a device, or to see how such a library is compiled. [webserver-complex](../webserver-complex/README.md) has more pages.
 
-| File | Driver | What it is |
-|------|--------|------------|
-| `/net` | [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) with `listen` | A directory with the network. The container can be a server, and nothing else |
+## What it needs
 
-## Build
+| Need | File | Why |
+|------|------|-----|
+| `network`, required | `/net`, with the driver [`net`](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/vfs/drivers/net.md) and its option `listen` | To be a server on port 8000 |
 
-In the root of the repository:
+A container has no network until you give it one. So without this file, Ocre does not create the container, and says what is missing:
 
-```sh
-cmake -B build
-cmake --build build --target webserver
-ocre load -t webserver build/images/webserver.tar
+```
+Failed to create container: The image needs more than what was given.
+  network   /net   network,listen   To be a server on port 8000
+For example:
+  ocre run -D /net=net ghcr.io/project-ocre/samples/webserver:edge
 ```
 
-## Run
+The example of Ocre also allows connections to others. For this program, `net,listen` is enough.
 
-This is the same on Linux and on a [board](../../README.md#on-a-board) with a network:
+It runs on Linux, NuttX and Zephyr. A board needs a network. The image has 85 KB.
+
+## Run it
+
+The command is the same on all the systems:
 
 ```sh
-ocre run --rm -D /net=net,listen webserver
+ocre run --rm -D /net=net,listen ghcr.io/project-ocre/samples/webserver:edge
 ```
 
-Then open http://localhost:8000 in a browser, or use another terminal:
+- `-D /net=net,listen` gives the container the network, but only to be a server. It cannot connect to anything. With `listen=8000` instead of `listen`, it can only use this port.
+- `--rm` removes the container when it ends.
+- If a board cannot download from a registry, [load the image from a file](https://github.com/project-ocre/ocre-runtime/blob/main/docs/using/Images.md#to-a-device).
+
+Then open http://localhost:8000 in a browser, or use another terminal. Replace `localhost` with the address of the device:
 
 ```sh
 curl http://localhost:8000
 ```
 
+| System | The address of the device |
+|--------|---------------------------|
+| Linux | `localhost`, or `ip address` |
+| NuttX | `ifconfig` on a board. The simulator uses the network of your computer, so it is `localhost` |
+| Zephyr | `net ipv4` on a board. The simulator uses the network of your computer, so it is `localhost` |
+
+## What you see
+
+The browser shows "Hello, World!" and the counter, which is higher each time that you open the page again. With `curl`:
+
 ```
 <!DOCTYPE html><html><head><title>WASM Webserver Demo</title></head><body><h1>Hello, World!</h1>Refresh counter: 0</body></html>
 ```
 
-On a board, replace `localhost` with its address. `net iface` shows it on Zephyr, and `ifconfig` on NuttX. Ctrl-C stops the server.
+In the terminal of the container:
+
+```
+Web server listening on port: 8000
+```
+
+Ctrl-C stops the server. **In the simulator of Zephyr, Ctrl-C ends the whole simulator.** There, run it in the background, with `ocre run -d -n web ...`. Then `ocre logs web` shows its output, and `ocre stop web` stops it.
+
+| If this happens | The reason is |
+|-----------------|---------------|
+| `Failed to listen on http://0.0.0.0:8000` | Another program or container of the device already uses port 8000 |
+
+## How it works
+
+[`main.c`](main.c) starts the server with `mg_http_listen()`, and then calls `mg_mgr_poll()` again and again. Mongoose calls the function `fn()` for each request, which writes the page:
+
+```c
+if (mg_match(hm->uri, mg_str("/"), NULL) || mg_match(hm->uri, mg_str("/index.html"), NULL)) {
+```
+
+The counter is a variable, so it begins with 0 each time that the container starts.
+
+WASI, the system of a container, has no `socket()`. The library [`ocre_socket`](../../README.md#sockets) adds these functions, on top of the files in `/net`. [`mongoose_config.h`](mongoose_config.h) tells Mongoose which functions there are.
+
+[`CMakeLists.txt`](CMakeLists.txt) says what the image needs. This is why Ocre can check it before the program runs:
+
+```cmake
+    NEEDS
+        "network:/net=network,listen,about=To be a server on port 8000"
+```
+
+The same file gives the program a memory of 64 KB, which is the smallest size. [Memory](https://github.com/project-ocre/ocre-runtime/blob/main/docs/containers/WritingContainers.md#memory) explains the options.
+
+## Change it
+
+In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+
+```sh
+cmake -B build
+cmake --build build --target webserver
+ocre load -t webserver build/images/webserver.tar
+ocre run --rm -D /net=net,listen webserver
+```
+
+This is for Linux. [Here](../../README.md#on-a-board) is how the file gets to a board.
+
+Some ideas:
+
+- **Another page:** change the text in `mg_http_printf_chunk()`, or add another `mg_match()` with its own path.
+- **Another port:** change `HTTP_PORT` in `main.c`, and the text and `--expose` in `CMakeLists.txt`.
 
 ## License
 
