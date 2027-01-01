@@ -134,7 +134,7 @@ static void serve_home_page(struct mg_connection *c) {
         "updateUptime(); setInterval(updateUptime, 5000);" // Update every 5 seconds instead of 1
       "</script>"
     "</body>"
-    "</html>", css_styles, counter, uptime, HTTP_PORT);
+    "</html>", css_styles, counter, (long)uptime, HTTP_PORT);
 #endif
 }
 
