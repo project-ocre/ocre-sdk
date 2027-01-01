@@ -61,7 +61,7 @@ Each sample has a page with its commands, and with what you see. The name of the
 | [echo-server](samples/echo-server/README.md) | A TCP server with the functions for sockets | A network |
 | [webserver](samples/webserver/README.md), [webserver-complex](samples/webserver-complex/README.md) | Web servers with the library Mongoose | A network |
 | [modbus-client](samples/modbus-client/README.md) | A device for Modbus TCP | A network |
-| [log_mirror_forwarder](samples/log_mirror_forwarder/README.md) | A log in a web page, a file in the image, and MQTT | A network, and Linux |
+| [log_mirror_forwarder](samples/log_mirror_forwarder/README.md) | A log in a web page, a file in the image, and MQTT | A network |
 
 The samples `webserver`, `webserver-complex`, `modbus-client` and `log_mirror_forwarder` contain the library Mongoose, so they have the [license](#license) GPL-2.0-only.
 
