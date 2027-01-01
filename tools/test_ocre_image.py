@@ -2356,6 +2356,23 @@ grep -q "${5#*@}" "$HOME/signed"
         self.assertEqual(self.registry.requests, [])
         self.assertEqual(self.publish("1.2", passwords=())[1], "2")
 
+    def test_published_in_the_meantime(self):
+        """While it waits for the password, another terminal publishes a newer version, or a newer commit of main"""
+        ask = self.program.ask_password
+        newer = json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": "e" * 40}}}).encode()
+        for arguments, name, data in (((), "config", newer), (("1.2.3",), "tags", b'{"Tags": ["1.2.4"]}')):
+            with self.subTest(arguments=arguments):
+                self.make_images(*arguments or ("edge",))
+                self.registry.requests.clear()
+                self.write("signed", b"")
+
+                def wait(*keys):
+                    self.write(name, data)  # pylint: disable=cell-var-from-loop
+                    return ask(*keys)
+                with unittest.mock.patch.object(self.program, "ask_password", wait):
+                    self.assertIn("Other images were published in the meantime", self.publish(*arguments)[1])
+                self.assertEqual(self.tags("one"), ["-".join([*arguments, "unsigned"])])
+
     def test_signature_does_not_arrive(self):
         self.program.is_signed = lambda *_: False
         self.assertIn("Its tags have not changed", self.publish()[1])

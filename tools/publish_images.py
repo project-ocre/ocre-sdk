@@ -200,6 +200,9 @@ def publish(version, keys, directory):
     for image, result in for_all(lambda image: is_signed(image, public_keys), images).items():
         if not result:
             sys.exit(f"{image} does not have a valid signature of each key. Its tags have not changed")
+    # The program could have waited for an answer or a password, and another version was published during this time
+    if tags != for_all(lambda image: choose_tags(image, version), images) or not version and old != old_commit(images):
+        sys.exit("Other images were published in the meantime. These ones are signed, but have no new tags. Run it again")
     # "latest" is the last one, and only changes when all the images of the version are there
     for position in range(3):
         for_all(lambda image: position < len(tags[image]) and push(image, tags[image][position]), images)
