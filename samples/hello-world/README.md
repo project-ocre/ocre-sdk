@@ -42,7 +42,7 @@ On Zephyr, lines of its log can be before and after the banner.
 ```cmake
 add_executable(hello-world.wasm main.c)
 
-ocre_image(TARGET hello-world.wasm NAME ${OCRE_SAMPLES}/hello-world:${OCRE_IMAGE_TAG}
+ocre_image(TARGET hello-world.wasm NAME ${OCRE_SAMPLES}/hello-world:${OCRE_IMAGE_TAG})
 ```
 
 The other samples do the same, and also say there what their program needs.
