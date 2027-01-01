@@ -12,7 +12,6 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
-#include "wasi_socket_ext.h"
 
 #define PORT 8000
 #define BUFFER_SIZE 1024
