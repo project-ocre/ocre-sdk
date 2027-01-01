@@ -51,8 +51,8 @@ Each sample has a page with its commands, and with what you see. The name of the
 
 | Sample | What it shows | What you need |
 |--------|---------------|---------------|
-| [hello-world](samples/hello-world/README.md) | The smallest program, and how to build an image with Docker or Podman | Nothing |
-| [blink](samples/blink/README.md) | A LED and a timer. **Start here** | A LED, or only a file on Linux |
+| [hello-world](samples/hello-world/README.md) | The smallest program, and how to build an image with Docker or Podman. **Start here** | Nothing |
+| [blink](samples/blink/README.md) | A LED and a timer | A LED, or only a file on Linux |
 | [button](samples/button/README.md) | How to wait for a button | A board with a button, or the simulator of NuttX |
 | [temperature-sensor](samples/temperature-sensor/README.md), [temperature-display](samples/temperature-display/README.md) | Two containers that share one topic | Nothing |
 | [messaging](samples/messaging/README.md): `publisher`, `subscriber` | Several containers send messages, and one gets all of them | Nothing |

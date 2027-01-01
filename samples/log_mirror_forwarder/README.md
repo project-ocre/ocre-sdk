@@ -83,7 +83,13 @@ These steps are for Linux, or for a simulator that uses the network of your comp
    mosquitto_sub -t "demo/syslog/lines"
    ```
 
-For a board, write the address of your computer in place of `127.0.0.1`, in the file and in the web page. Then everybody in your network can use this server, so remove the two lines again afterwards.
+For a board, write the address of your computer in place of `127.0.0.1`, in the file and in the web page. Step 5 needs it too:
+
+```sh
+mosquitto_sub -h ADDRESS -t "demo/syslog/lines"
+```
+
+Then everybody in your network can use this server, so remove the two lines again afterwards, and restart Mosquitto.
 
 ## What you see
 

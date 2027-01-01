@@ -49,7 +49,7 @@ The other samples do the same, and also say there what their program needs.
 
 ## Change it
 
-In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with the [tools](../../README.md#build-your-first-sample) installed:
 
 ```sh
 cmake -B build
@@ -69,7 +69,7 @@ Some ideas:
 
 If you know Docker, you can also build the image with the [Containerfile](Containerfile). Then your computer needs neither CMake nor the compiler. The first stage compiles the program, with the official image of the WASI SDK. The second one begins with `scratch`, and has only the program, because a container of Ocre has no Linux in it.
 
-With Docker, in the root of the repository:
+With Docker, in the root of the Ocre SDK:
 
 ```sh
 docker build --platform wasip1/wasm --provenance=false -t hello-world:wasm -f samples/hello-world/Containerfile samples/hello-world

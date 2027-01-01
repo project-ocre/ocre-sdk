@@ -102,7 +102,7 @@ The files `CMakeLists.txt` say what the images need. This is why Ocre can check 
 
 ## Change it
 
-In the root of the repository, with the [tools](../../README.md#build-your-first-sample) installed:
+In the root of the [Ocre SDK](../../README.md), the repository `ocre-sdk`, with the [tools](../../README.md#build-your-first-sample) installed:
 
 ```sh
 cmake -B build
