@@ -2108,12 +2108,16 @@ class CMakeFunction(Test):
         # An empty one is the same as none
         self.assertIn(find("", "."), [pathlib.Path("/opt/wasi-sdk").resolve(), *other.resolve().iterdir()])
         # The build configures again, in its own directory
-        (source / "sdk").rename(shell / "sdk")
-        build = self.directory / "build"
-        self.assertEqual(find("sdk", "-S", source, "-B", build, cwd=shell), (shell / "sdk").resolve())
-        (source / "CMakeLists.txt").touch()
-        os.utime(source / "CMakeLists.txt", (time.time() + 100,) * 2)
-        self.assertEqual(find("sdk", "--build", build, cwd=shell), (shell / "sdk").resolve())
+        for number, start in enumerate((source, shell)):
+            if start == shell:
+                (source / "sdk").rename(shell / "sdk")
+            build = self.directory / f"build{number}"
+            self.assertEqual(find("sdk", "-S", source, "-B", build, cwd=start), (start / "sdk").resolve())
+            os.utime(source / "CMakeLists.txt", (time.time() + 100 * (number + 1),) * 2)
+            self.assertEqual(find("sdk", "--build", build, cwd=shell), (start / "sdk").resolve())
+        # Another one in the environment replaces it
+        (shell / "sdk").rename(shell / "new")
+        self.assertEqual(find("new", build, cwd=shell), (shell / "new").resolve())
 
     def test_files_with_make(self):
         self.check_files("Unix Makefiles")
