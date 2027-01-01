@@ -2378,6 +2378,20 @@ grep -q "${5#*@}" "$HOME/signed"
                     self.assertIn("Other images were published in the meantime", self.publish(*arguments)[1])
                 self.assertEqual(self.uploads("one"), ["digest", "signature", "signature"])
 
+    def test_login(self):
+        """skopeo and ocre-image can use another login than the one of Docker"""
+        logins = ("docker login -u USER ghcr.io", "skopeo login -u USER ghcr.io")
+        (self.directory / "tags").unlink()
+        error = self.publish(passwords=())[1]
+        for text in ("does not say which tags", *logins):
+            self.assertIn(text, error)
+        self.assertEqual(self.registry.requests, [])
+        self.write("tags", b'{"Tags": []}')
+        self.registry.fail = {("PUT", "/manifests/"): (403, b"", {})}
+        error = self.publish()[1]
+        for text in ("is not published", *logins):
+            self.assertIn(text, error)
+
     def test_signature_does_not_arrive(self):
         self.program.is_signed = lambda *_: False
         self.assertIn("Its tags have not changed", self.publish()[1])

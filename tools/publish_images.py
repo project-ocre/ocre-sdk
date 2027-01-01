@@ -36,7 +36,12 @@ WORKFLOW = "images.yml"
 OCRE_IMAGE = pathlib.Path(__file__).resolve().parent / "ocre-image"
 KEYS = ("p384", "p521")
 PASSWORD = "OCRE_IMAGE_KEY_PASSWORD"
-LOGIN = f"You need a login that can write packages: docker login {IMAGES.partition('/')[0]}"
+HOST = IMAGES.partition("/")[0]
+# skopeo and ocre-image look at the files of skopeo and Podman first, such as ~/.config/containers/auth.json, and then at
+# the one of Docker. cosign only looks at them if Docker has no file. Without -u, "skopeo login" keeps an old login that
+# is still valid, also if it cannot write packages.
+LOGIN = (f"You need a login that can write packages: docker login -u USER {HOST}. If skopeo or Podman also has a login, "
+         f"even an old one, it is used first. Then this is necessary too: skopeo login -u USER {HOST}")
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
@@ -201,7 +206,8 @@ def publish(version, keys, directory):
     for_all(lambda image: push(image, str(image)), new)
     for image, result in for_all(lambda image: is_signed(image, public_keys), images).items():
         if not result:
-            sys.exit(f"{image} does not have a valid signature of each key. Its tags have not changed")
+            sys.exit(f"{image} does not have a valid signature of each key. Its tags have not changed. cosign uses the "
+                     f"login of Docker. If this is an old one: docker login -u USER {HOST}")
     # The program could have waited for an answer or a password, and another version was published during this time
     if tags != for_all(lambda image: choose_tags(image, version), images) or not version and old != old_commit(images):
         sys.exit("Other images were published in the meantime. These ones are signed, but have no new tags. Run it again")
