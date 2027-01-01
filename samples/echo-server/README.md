@@ -92,6 +92,7 @@ WASI, the system of a container, has no `socket()`. The library [`ocre_socket`](
 ocre_image(TARGET echo-server.wasm NAME ${OCRE_SAMPLES}/echo-server:${OCRE_IMAGE_TAG}
     NEEDS
         "network:/net=network,listen,about=To be a server on port 8000"
+)
 ```
 
 ## Change it
